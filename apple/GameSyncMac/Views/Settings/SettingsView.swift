@@ -11,7 +11,7 @@ struct SettingsView: View {
             }
 
             Tab("iCloud Sync", systemImage: "icloud") {
-                SyncSettingsTab()
+                SyncSettingsTab(store: store)
             }
 
             Tab("Steam & AI", systemImage: "sparkles") {
@@ -22,12 +22,13 @@ struct SettingsView: View {
                 AppearanceSettingsTab(store: store)
             }
         }
-        .frame(width: 520, height: 360)
+        .frame(width: 560, height: 420)
     }
 }
 
 private struct GeneralSettingsTab: View {
     @Bindable var store: AppStore
+    @State private var confirmResetSample = false
 
     var body: some View {
         Form {
@@ -37,23 +38,81 @@ private struct GeneralSettingsTab: View {
                 Toggle("Show Hidden games in sidebar", isOn: $store.showHiddenInSidebar)
             }
 
-            Section("Data") {
-                Text("SQLite storage and one-time import from GameSync.library arrive in Batch 2.")
+            Section("Storage & Import") {
+                LabeledContent("Database") {
+                    HStack(spacing: 8) {
+                        Text(store.databaseFileURL.lastPathComponent)
+                            .foregroundStyle(.secondary)
+                        Button("Show in Finder") {
+                            store.revealDatabaseInFinder()
+                        }
+                    }
+                }
+
+                if let legacyURL = store.detectedLegacyLibraryURL {
+                    LabeledContent("Existing GameSync Library") {
+                        Button("Import Now") {
+                            store.importLegacyLibrary(from: legacyURL)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    Button("Import Library Folder…") {
+                        store.presentImportPanel()
+                    }
+                    Button("Export JSON…") {
+                        store.presentExportJSONPanel()
+                    }
+                    Button("Export Markdown…") {
+                        store.presentExportMarkdownPanel()
+                    }
+                }
+
+                Text("Importing reads your existing GameSync.library or Steam.library folder without changing or deleting source files.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Section("Sample Data") {
+                HStack {
+                    Text("Replace the local database with the 12 bundled sample games.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Reset to Sample", role: .destructive) {
+                        confirmResetSample = true
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
+        .confirmationDialog(
+            "Reset to the sample library?",
+            isPresented: $confirmResetSample,
+            titleVisibility: .visible
+        ) {
+            Button("Reset to Sample", role: .destructive) {
+                store.resetToSampleLibrary()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This replaces the current SQLite library on this Mac. Export JSON first if you want a backup.")
+        }
     }
 }
 
 private struct SyncSettingsTab: View {
+    let store: AppStore
+
     var body: some View {
         Form {
             Section("iCloud") {
-                LabeledContent("Engine", value: "CloudKit (CKSyncEngine)")
+                LabeledContent("Engine", value: "CloudKit (CKSyncEngine — Batch 5)")
                 LabeledContent("API Keys", value: "iCloud Keychain")
-                Text("Personal edits, statuses, collections, board order, and AI profiles sync privately across macOS and iOS. Steam metadata and covers stay device-local.")
+                LabeledContent("Pending local edits", value: "\(store.dirtyPersonalCount)")
+                Text("Personal edits, statuses, collections, board order, and AI profiles are already tracked in SQLite for incremental iCloud sync. Steam metadata and covers stay device-local.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

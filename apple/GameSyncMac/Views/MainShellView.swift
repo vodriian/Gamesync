@@ -33,6 +33,9 @@ struct MainShellView: View {
         ) { game in
             GameDetailSheet(gameID: game.id, store: store)
         }
+        .sheet(isPresented: $store.showAddGameSheet) {
+            AddGameSheet(store: store)
+        }
     }
 
     @ViewBuilder

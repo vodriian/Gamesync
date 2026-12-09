@@ -28,7 +28,12 @@ struct GameSyncCommands: Commands {
     let store: AppStore
 
     var body: some Commands {
-        CommandGroup(after: .newItem) {
+        CommandGroup(replacing: .newItem) {
+            Button("New Game…") {
+                store.showAddGameSheet = true
+            }
+            .keyboardShortcut("n", modifiers: .command)
+
             Button("Quick Open…") {
                 withAnimation(.snappy(duration: 0.18)) {
                     store.showQuickOpen.toggle()
@@ -38,11 +43,41 @@ struct GameSyncCommands: Commands {
 
             Divider()
 
+            Button("Import GameSync Library…") {
+                store.presentImportPanel()
+            }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+
+            Menu("Export Library") {
+                Button("Export as JSON…") {
+                    store.presentExportJSONPanel()
+                }
+                Button("Export as Markdown…") {
+                    store.presentExportMarkdownPanel()
+                }
+            }
+
+            Divider()
+
             Button("Sync Steam") {
                 store.triggerSteamSync()
             }
             .keyboardShortcut("r", modifiers: .command)
             .disabled(store.isSyncingSteam)
+        }
+
+        CommandGroup(replacing: .undoRedo) {
+            Button(store.undoManager.canUndo ? "Undo \(store.undoManager.undoActionName)" : "Undo") {
+                store.undoManager.undo()
+            }
+            .keyboardShortcut("z", modifiers: .command)
+            .disabled(!store.undoManager.canUndo)
+
+            Button(store.undoManager.canRedo ? "Redo \(store.undoManager.redoActionName)" : "Redo") {
+                store.undoManager.redo()
+            }
+            .keyboardShortcut("z", modifiers: [.command, .shift])
+            .disabled(!store.undoManager.canRedo)
         }
 
         CommandMenu("Go") {

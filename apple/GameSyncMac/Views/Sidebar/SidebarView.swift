@@ -8,6 +8,8 @@ struct SidebarView: View {
     @State private var expandedSmartKinds: Set<SmartKind> = [.genre]
     @State private var showingNewCollectionPopover = false
     @State private var newCollectionName = ""
+    @State private var renamingCollection: GameCollection?
+    @State private var renameCollectionText = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -46,6 +48,16 @@ struct SidebarView: View {
                                 symbol: "folder",
                                 filledSymbol: "folder.fill"
                             )
+                            .contextMenu {
+                                Button("Rename…") {
+                                    renameCollectionText = collection.name
+                                    renamingCollection = collection
+                                }
+                                Divider()
+                                Button("Delete Collection", role: .destructive) {
+                                    store.deleteCollection(id: collection.id)
+                                }
+                            }
                         }
                     }
                 } header: {
@@ -110,6 +122,34 @@ struct SidebarView: View {
             Divider()
 
             sidebarFooter
+        }
+        .sheet(item: $renamingCollection) { collection in
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Rename Collection")
+                    .font(.headline)
+                TextField("Collection name", text: $renameCollectionText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 260)
+                    .onSubmit {
+                        store.renameCollection(id: collection.id, to: renameCollectionText)
+                        renamingCollection = nil
+                    }
+                HStack {
+                    Spacer()
+                    Button("Cancel") {
+                        renamingCollection = nil
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    Button("Save") {
+                        store.renameCollection(id: collection.id, to: renameCollectionText)
+                        renamingCollection = nil
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(renameCollectionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(20)
         }
     }
 

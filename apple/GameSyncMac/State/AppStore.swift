@@ -1,7 +1,9 @@
+import AppKit
 import Foundation
 import GameSyncCore
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ToastItem: Identifiable, Equatable {
     enum Kind: Equatable {
@@ -61,9 +63,8 @@ enum AppAppearanceMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// Central macOS application state. Holds library data, per-section view preferences,
-/// filters, Play now state, and transient overlays. Batch 2 replaces the in-memory
-/// demo store with GRDB SQLite persistence.
+/// Central macOS application state backed by durable SQLite (`LibraryDatabase`)
+/// with native UndoManager support for reversible personal edits.
 @MainActor
 @Observable
 final class AppStore {
@@ -77,19 +78,36 @@ final class AppStore {
 
     // Presentation & filtering
     var filter = LibraryFilter()
-    var sort: SortField = .title
-    var sortDescending = false
-    var groupBy: GroupBy = .none
-    var gridOptions = GridDisplayOptions()
-    var viewModesByScope: [String: LibraryViewMode] = [:]
+    var sort: SortField = .title {
+        didSet { persistPreferencesIfReady() }
+    }
+    var sortDescending = false {
+        didSet { persistPreferencesIfReady() }
+    }
+    var groupBy: GroupBy = .none {
+        didSet { persistPreferencesIfReady() }
+    }
+    var gridOptions = GridDisplayOptions() {
+        didSet { persistPreferencesIfReady() }
+    }
+    var viewModesByScope: [String: LibraryViewMode] = [:] {
+        didSet { persistPreferencesIfReady() }
+    }
 
     // App preferences
-    var appearanceMode: AppAppearanceMode = .system
-    var showHiddenInSidebar = false
-    var reduceMotionOverride = false
+    var appearanceMode: AppAppearanceMode = .system {
+        didSet { persistPreferencesIfReady() }
+    }
+    var showHiddenInSidebar = false {
+        didSet { persistPreferencesIfReady() }
+    }
+    var reduceMotionOverride = false {
+        didSet { persistPreferencesIfReady() }
+    }
 
     // Overlays & background status
     var showQuickOpen = false
+    var showAddGameSheet = false
     var isSyncingSteam = false
     var lastSteamSyncMessage: String?
     var toasts: [ToastItem] = []
@@ -98,18 +116,49 @@ final class AppStore {
     var playNowRequest = PlayNowRequest()
     var activeSession: ActivePlaySession?
 
+    // Undo & persistence
+    let undoManager = UndoManager()
+    var detectedLegacyLibraryURL: URL?
+
+    @ObservationIgnored private var database: LibraryDatabase?
+    @ObservationIgnored private var isHydrating = true
+
     init() {
+        self.definitions = LibraryDefinitions()
+        self.games = []
+        self.detectedLegacyLibraryURL = LegacyLibraryImporter.defaultLegacyLibraryURL()
+
         do {
-            let demo = try DemoLibrary.load()
-            self.definitions = demo.definitions
-            self.games = demo.games
+            try AppStoragePaths.ensureDirectoriesExist()
+            let db = try LibraryDatabase(path: AppStoragePaths.databaseURL.path)
+            self.database = db
+
+            if let demo = try? DemoLibrary.load() {
+                _ = try db.seedIfEmpty(definitions: demo.definitions, games: demo.games)
+            }
+
+            let snapshot = try db.loadSnapshot()
+            apply(snapshot: snapshot)
         } catch {
-            self.definitions = LibraryDefinitions()
-            self.games = []
+            // Fall back to in-memory demo so the app still opens cleanly and reports the error.
+            if let demo = try? DemoLibrary.load() {
+                self.definitions = demo.definitions
+                self.games = demo.games
+            }
             self.toasts = [
-                ToastItem(kind: .warning, title: "Demo library failed to load", detail: error.localizedDescription)
+                ToastItem(kind: .warning, title: "Storage opened in memory", detail: error.localizedDescription)
             ]
         }
+
+        self.isHydrating = false
+    }
+
+    var databaseFileURL: URL {
+        AppStoragePaths.databaseURL
+    }
+
+    var dirtyPersonalCount: Int {
+        (try? database?.dirtyPersonalGameIDs().count) ?? 0
     }
 
     // MARK: - Derived library queries
@@ -220,70 +269,276 @@ final class AppStore {
         }
     }
 
-    // MARK: - Personal edits (in-memory in Batch 1; persisted via GRDB in Batch 2)
+    // MARK: - Reversible personal edits (SQLite + UndoManager)
 
     func toggleFavorite(for gameID: UUID) {
-        guard let index = games.firstIndex(where: { $0.id == gameID }) else { return }
-        games[index].personal.favorite.toggle()
-        let isFav = games[index].personal.favorite
-        pushToast(title: isFav ? "Added to Favorites" : "Removed from Favorites", detail: games[index].title)
+        guard let updated = mutateGame(id: gameID, actionName: "Toggle Favorite", mutation: { $0.personal.favorite.toggle() }) else {
+            return
+        }
+        pushToast(
+            title: updated.personal.favorite ? "Added to Favorites" : "Removed from Favorites",
+            detail: updated.title
+        )
     }
 
     func setStatus(_ statusID: String, for gameID: UUID) {
-        guard let index = games.firstIndex(where: { $0.id == gameID }) else { return }
-        guard games[index].personal.statusID != statusID else { return }
-        games[index].personal.statusID = statusID
-        pushToast(title: "Moved to \(statusName(for: statusID))", detail: games[index].title)
+        guard let current = game(id: gameID), current.personal.statusID != statusID else { return }
+        let targetName = statusName(for: statusID)
+        guard let updated = mutateGame(id: gameID, actionName: "Move to \(targetName)", mutation: { $0.personal.statusID = statusID }) else {
+            return
+        }
+        pushToast(title: "Moved to \(targetName)", detail: updated.title)
     }
 
     func setRating(_ halfStars: Int?, for gameID: UUID) {
-        guard let index = games.firstIndex(where: { $0.id == gameID }) else { return }
-        games[index].personal.rating = halfStars
+        guard let current = game(id: gameID), current.personal.rating != halfStars else { return }
+        mutateGame(id: gameID, actionName: "Change Rating") { game in
+            game.personal.rating = halfStars
+        }
     }
 
     func setNotes(_ notes: String, for gameID: UUID) {
         guard let index = games.firstIndex(where: { $0.id == gameID }) else { return }
+        guard games[index].personal.notes != notes else { return }
         games[index].personal.notes = notes
+        persistGame(games[index])
     }
 
     func addTag(_ rawTag: String, to gameID: UUID) {
         let trimmed = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let index = games.firstIndex(where: { $0.id == gameID }) else { return }
-        let exists = games[index].personal.tags.contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+        guard !trimmed.isEmpty, let current = game(id: gameID) else { return }
+        let exists = current.personal.tags.contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
         guard !exists else { return }
-        games[index].personal.tags.append(trimmed)
+        mutateGame(id: gameID, actionName: "Add Tag") { game in
+            game.personal.tags.append(trimmed)
+        }
     }
 
     func removeTag(_ tag: String, from gameID: UUID) {
-        guard let index = games.firstIndex(where: { $0.id == gameID }) else { return }
-        games[index].personal.tags.removeAll { $0 == tag }
+        guard let current = game(id: gameID), current.personal.tags.contains(tag) else { return }
+        mutateGame(id: gameID, actionName: "Remove Tag") { game in
+            game.personal.tags.removeAll { $0 == tag }
+        }
     }
 
     func toggleCollection(_ collectionID: UUID, for gameID: UUID) {
-        guard let index = games.firstIndex(where: { $0.id == gameID }) else { return }
-        if let existing = games[index].personal.collectionIDs.firstIndex(of: collectionID) {
-            games[index].personal.collectionIDs.remove(at: existing)
-        } else {
-            games[index].personal.collectionIDs.append(collectionID)
+        mutateGame(id: gameID, actionName: "Update Collections") { game in
+            if let existing = game.personal.collectionIDs.firstIndex(of: collectionID) {
+                game.personal.collectionIDs.remove(at: existing)
+            } else {
+                game.personal.collectionIDs.append(collectionID)
+            }
         }
     }
 
     func setHidden(_ hidden: Bool, for gameID: UUID) {
-        guard let index = games.firstIndex(where: { $0.id == gameID }) else { return }
-        games[index].personal.hidden = hidden
-        if hidden && openedGameID == gameID {
+        guard let current = game(id: gameID), current.personal.hidden != hidden else { return }
+        guard let updated = mutateGame(id: gameID, actionName: hidden ? "Hide Game" : "Unhide Game", mutation: { $0.personal.hidden = hidden }) else {
+            return
+        }
+        if updated.personal.hidden && openedGameID == updated.id {
             openedGameID = nil
         }
-        pushToast(title: hidden ? "Game hidden" : "Game unhidden", detail: games[index].title)
+        pushToast(title: updated.personal.hidden ? "Game hidden" : "Game unhidden", detail: updated.title)
     }
+
+    func addManualGame(
+        title rawTitle: String,
+        summary rawSummary: String,
+        statusID: String,
+        rating: Int?,
+        tags: [String],
+        collectionIDs: [UUID],
+        notes: String
+    ) {
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+
+        let newGame = Game(
+            title: title,
+            summary: rawSummary.trimmingCharacters(in: .whitespacesAndNewlines),
+            coverResource: nil,
+            personal: PersonalData(
+                statusID: statusID,
+                rating: rating,
+                favorite: false,
+                hidden: false,
+                tags: tags,
+                notes: notes,
+                collectionIDs: collectionIDs,
+                boardOrder: games.count
+            )
+        )
+
+        insertGameWithUndo(newGame, actionName: "Add \(title)")
+        openedGameID = newGame.id
+        pushToast(title: "Game added", detail: title)
+    }
+
+    // MARK: - Collection management (SQLite + UndoManager)
 
     func createCollection(named rawName: String) {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
+        let previous = definitions
         let collection = GameCollection(name: name)
         definitions.collections.append(collection)
+        persistDefinitions()
+        registerDefinitionsUndo(previous: previous, actionName: "Create Collection")
         destination = .scope(.collection(collection.id))
         pushToast(title: "Collection created", detail: name)
+    }
+
+    func renameCollection(id: UUID, to rawName: String) {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty,
+              let index = definitions.collections.firstIndex(where: { $0.id == id }),
+              definitions.collections[index].name != name else { return }
+        let previous = definitions
+        definitions.collections[index].name = name
+        persistDefinitions()
+        registerDefinitionsUndo(previous: previous, actionName: "Rename Collection")
+        pushToast(title: "Collection renamed", detail: name)
+    }
+
+    func deleteCollection(id: UUID) {
+        guard let index = definitions.collections.firstIndex(where: { $0.id == id }) else { return }
+        let removed = definitions.collections[index]
+        let previousDefs = definitions
+        let previousGames = games
+
+        definitions.collections.remove(at: index)
+        var changedGames: [Game] = []
+        for idx in games.indices where games[idx].personal.collectionIDs.contains(id) {
+            games[idx].personal.collectionIDs.removeAll { $0 == id }
+            changedGames.append(games[idx])
+        }
+
+        if destination == .scope(.collection(id)) {
+            destination = .scope(.all)
+        }
+
+        persistDefinitions()
+        if !changedGames.isEmpty {
+            do {
+                try database?.upsertGames(changedGames, markPersonalDirty: true)
+            } catch {
+                pushToast(kind: .warning, title: "Save failed", detail: error.localizedDescription)
+            }
+        }
+
+        undoManager.registerUndo(withTarget: self) { target in
+            target.restoreCollectionsAndGames(definitions: previousDefs, games: previousGames, actionName: "Delete Collection")
+        }
+        undoManager.setActionName("Delete Collection")
+        pushToast(title: "Collection deleted", detail: removed.name)
+    }
+
+    // MARK: - Import, Export, and Reset
+
+    func presentImportPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "Import GameSync Library"
+        panel.message = "Select an existing GameSync.library or Steam.library folder. Source files will not be changed."
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = true
+
+        if panel.runModal() == .OK, let url = panel.url {
+            importLegacyLibrary(from: url)
+        }
+    }
+
+    func importLegacyLibrary(from folderURL: URL, replaceSample: Bool? = nil) {
+        guard let database else {
+            pushToast(kind: .warning, title: "Import unavailable", detail: "Local database is not open.")
+            return
+        }
+
+        let shouldReplaceSample = replaceSample ?? (definitions.name == "Sample Library")
+
+        do {
+            let report = try LegacyLibraryImporter.importLibrary(
+                from: folderURL,
+                into: database,
+                coversDirectory: AppStoragePaths.coversDirectory,
+                replaceExistingSample: shouldReplaceSample
+            )
+            CoverImageCache.shared.clear()
+            let snapshot = try database.loadSnapshot()
+            isHydrating = true
+            apply(snapshot: snapshot)
+            isHydrating = false
+            undoManager.removeAllActions()
+            destination = .scope(.all)
+
+            let detail = "\(report.importedCount) imported, \(report.updatedCount) updated, \(report.copiedCovers) covers"
+            pushToast(
+                kind: report.warnings.isEmpty ? .success : .warning,
+                title: "Imported \(report.libraryName)",
+                detail: detail
+            )
+        } catch {
+            pushToast(kind: .warning, title: "Import failed", detail: error.localizedDescription)
+        }
+    }
+
+    func presentExportJSONPanel() {
+        let panel = NSSavePanel()
+        panel.title = "Export Library as JSON"
+        panel.nameFieldStringValue = "GameSync-Library.json"
+        panel.allowedContentTypes = [.json]
+
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                let data = try LibraryExporter.exportJSON(definitions: definitions, games: games)
+                try data.write(to: url, options: .atomic)
+                pushToast(title: "Exported JSON", detail: url.lastPathComponent)
+            } catch {
+                pushToast(kind: .warning, title: "Export failed", detail: error.localizedDescription)
+            }
+        }
+    }
+
+    func presentExportMarkdownPanel() {
+        let panel = NSSavePanel()
+        panel.title = "Export Library as Markdown"
+        panel.nameFieldStringValue = "GameSync-Library.md"
+        panel.allowedContentTypes = [.plainText]
+
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                let markdown = LibraryExporter.exportMarkdown(definitions: definitions, games: games)
+                try markdown.write(to: url, atomically: true, encoding: .utf8)
+                pushToast(title: "Exported Markdown", detail: url.lastPathComponent)
+            } catch {
+                pushToast(kind: .warning, title: "Export failed", detail: error.localizedDescription)
+            }
+        }
+    }
+
+    func resetToSampleLibrary() {
+        guard let database else { return }
+        do {
+            let demo = try DemoLibrary.load()
+            try database.replaceLibrary(definitions: demo.definitions, games: demo.games, markPersonalDirty: false)
+            CoverImageCache.shared.clear()
+            let snapshot = try database.loadSnapshot()
+            isHydrating = true
+            apply(snapshot: snapshot)
+            isHydrating = false
+            undoManager.removeAllActions()
+            openedGameID = nil
+            destination = .scope(.all)
+            pushToast(title: "Sample library restored", detail: "\(games.count) games")
+        } catch {
+            pushToast(kind: .warning, title: "Reset failed", detail: error.localizedDescription)
+        }
+    }
+
+    func revealDatabaseInFinder() {
+        NSWorkspace.shared.activateFileViewerSelecting([AppStoragePaths.databaseURL])
     }
 
     // MARK: - Play now actions
@@ -312,7 +567,7 @@ final class AppStore {
         pushToast(title: "Session finished", detail: session.gameTitle)
     }
 
-    // MARK: - Sync simulation (wired to real Steam API in Batch 4)
+    // MARK: - Sync placeholder (wired to real Steam API in Batch 4)
 
     func triggerSteamSync() {
         guard !isSyncingSteam else { return }
@@ -320,13 +575,13 @@ final class AppStore {
         lastSteamSyncMessage = "Checking Steam library…"
 
         Task {
-            try? await Task.sleep(for: .milliseconds(1300))
+            try? await Task.sleep(for: .milliseconds(1200))
             isSyncingSteam = false
-            lastSteamSyncMessage = "Sample library up to date"
+            lastSteamSyncMessage = "Library saved locally"
             pushToast(
-                kind: .success,
-                title: "Steam sync complete",
-                detail: "\(games.count) sample games ready (connect Steam in Batch 4)"
+                kind: .info,
+                title: "Steam sync ready in Batch 4",
+                detail: "\(games.count) games safely persisted in SQLite"
             )
         }
     }
@@ -346,6 +601,145 @@ final class AppStore {
     func dismissToast(id: UUID) {
         withAnimation(.snappy(duration: 0.2)) {
             toasts.removeAll { $0.id == id }
+        }
+    }
+
+    // MARK: - Private persistence & undo helpers
+
+    private func apply(snapshot: LibrarySnapshot) {
+        self.definitions = snapshot.definitions
+        self.games = snapshot.games
+        self.sort = snapshot.preferences.sort
+        self.sortDescending = snapshot.preferences.sortDescending
+        self.groupBy = snapshot.preferences.groupBy
+        self.gridOptions = snapshot.preferences.gridOptions
+        self.viewModesByScope = snapshot.preferences.viewModesByScope
+        self.appearanceMode = AppAppearanceMode(rawValue: snapshot.preferences.appearanceMode) ?? .system
+        self.showHiddenInSidebar = snapshot.preferences.showHiddenInSidebar
+        self.reduceMotionOverride = snapshot.preferences.reduceMotionOverride
+    }
+
+    @discardableResult
+    private func mutateGame(
+        id: UUID,
+        actionName: String,
+        mutation: (inout Game) -> Void
+    ) -> Game? {
+        guard let index = games.firstIndex(where: { $0.id == id }) else { return nil }
+        let before = games[index]
+        var after = before
+        mutation(&after)
+        guard after != before else { return nil }
+
+        games[index] = after
+        persistGame(after)
+
+        undoManager.registerUndo(withTarget: self) { target in
+            target.restoreGame(before, actionName: actionName)
+        }
+        undoManager.setActionName(actionName)
+        return after
+    }
+
+    private func restoreGame(_ snapshot: Game, actionName: String) {
+        guard let index = games.firstIndex(where: { $0.id == snapshot.id }) else { return }
+        let current = games[index]
+        games[index] = snapshot
+        persistGame(snapshot)
+
+        undoManager.registerUndo(withTarget: self) { target in
+            target.restoreGame(current, actionName: actionName)
+        }
+        undoManager.setActionName(actionName)
+    }
+
+    private func insertGameWithUndo(_ game: Game, actionName: String) {
+        games.append(game)
+        persistGame(game)
+
+        undoManager.registerUndo(withTarget: self) { target in
+            target.removeGameWithUndo(id: game.id, actionName: actionName)
+        }
+        undoManager.setActionName(actionName)
+    }
+
+    private func removeGameWithUndo(id: UUID, actionName: String) {
+        guard let index = games.firstIndex(where: { $0.id == id }) else { return }
+        let removed = games.remove(at: index)
+        if openedGameID == id {
+            openedGameID = nil
+        }
+        do {
+            try database?.deleteGame(id: id)
+        } catch {
+            pushToast(kind: .warning, title: "Delete failed", detail: error.localizedDescription)
+        }
+
+        undoManager.registerUndo(withTarget: self) { target in
+            target.insertGameWithUndo(removed, actionName: actionName)
+        }
+        undoManager.setActionName(actionName)
+    }
+
+    private func registerDefinitionsUndo(previous: LibraryDefinitions, actionName: String) {
+        undoManager.registerUndo(withTarget: self) { target in
+            let current = target.definitions
+            target.definitions = previous
+            target.persistDefinitions()
+            target.registerDefinitionsUndo(previous: current, actionName: actionName)
+        }
+        undoManager.setActionName(actionName)
+    }
+
+    private func restoreCollectionsAndGames(definitions: LibraryDefinitions, games: [Game], actionName: String) {
+        let currentDefs = self.definitions
+        let currentGames = self.games
+        self.definitions = definitions
+        self.games = games
+        persistDefinitions()
+        do {
+            try database?.upsertGames(games, markPersonalDirty: true)
+        } catch {
+            pushToast(kind: .warning, title: "Undo save failed", detail: error.localizedDescription)
+        }
+        undoManager.registerUndo(withTarget: self) { target in
+            target.restoreCollectionsAndGames(definitions: currentDefs, games: currentGames, actionName: actionName)
+        }
+        undoManager.setActionName(actionName)
+    }
+
+    private func persistGame(_ game: Game) {
+        do {
+            try database?.upsertGame(game, markPersonalDirty: true)
+        } catch {
+            pushToast(kind: .warning, title: "Could not save edit", detail: error.localizedDescription)
+        }
+    }
+
+    private func persistDefinitions() {
+        do {
+            try database?.saveDefinitions(definitions)
+        } catch {
+            pushToast(kind: .warning, title: "Could not save definitions", detail: error.localizedDescription)
+        }
+    }
+
+    private func persistPreferencesIfReady() {
+        guard !isHydrating else { return }
+        let prefs = DevicePreferences(
+            sort: sort,
+            sortDescending: sortDescending,
+            groupBy: groupBy,
+            gridOptions: gridOptions,
+            viewModesByScope: viewModesByScope,
+            appearanceMode: appearanceMode.rawValue,
+            showHiddenInSidebar: showHiddenInSidebar,
+            reduceMotionOverride: reduceMotionOverride
+        )
+        do {
+            try database?.savePreferences(prefs)
+        } catch {
+            pushToast(kind: .warning, title: "Could not save preferences", detail: error.localizedDescription)
         }
     }
 }

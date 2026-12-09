@@ -20,7 +20,7 @@ apple/
 
 - **Language:** Pure Swift 6 with Approachable Concurrency (`nonisolated` library APIs in `GameSyncCore`; `@MainActor` default isolation in UI targets).
 - **UI:** SwiftUI for shell, forms, inspectors, Home, Play now, and Settings; targeted AppKit (`NSCollectionView` / `NSTableView` / `NSWindow`) where 10,000-game scrolling, marquee selection, or keyboard focus demand it; Metal shaders (`ShaderLibrary`) for physical card clear-coat reflections and 3D tilt.
-- **Persistence (Batch 2):** SQLite via `GRDB.swift` with a one-time importer for existing `GameSync.library/` JSON libraries and JSON/Markdown export.
+- **Persistence (Batch 2):** Built-in Apple `SQLite3` (WAL mode, explicit transactions, zero third-party dependencies, dirty-field tracking ready for `CKSyncEngine`) with a read-only importer for existing `GameSync.library/` JSON folders and portable JSON/Markdown export.
 - **Sync (Batch 5):** iCloud via `CKSyncEngine` (private database) for personal game data, statuses, collections, board order, AI analysis, and shared settings; iCloud Keychain (`kSecAttrSynchronizable`) for API keys. Steam metadata, covers, prices, and ProtonDB stay device-local.
 - **Testing:** Swift Testing (`@Test`, `#expect`) for all domain, query, storage, and sync logic.
 

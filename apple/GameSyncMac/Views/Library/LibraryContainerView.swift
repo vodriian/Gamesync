@@ -65,7 +65,14 @@ struct LibraryContainerView: View {
                 .frame(width: scope.allowsBoardView ? 168 : 128)
             }
 
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    store.showAddGameSheet = true
+                } label: {
+                    Label("Add Game", systemImage: "plus")
+                }
+                .help("Add game (⌘N)")
+
                 Button {
                     showingDisplayPopover.toggle()
                 } label: {

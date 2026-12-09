@@ -6,3 +6,6 @@ vite.config.ts.*
 *.tar.gz
 .env
 desktop/target/
+apple/Packages/*/.build/
+apple/GameSync.xcodeproj/xcuserdata/
+apple/GameSync.xcodeproj/project.xcworkspace/xcuserdata/
