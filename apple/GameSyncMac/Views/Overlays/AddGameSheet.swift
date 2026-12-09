@@ -5,6 +5,11 @@ struct AddGameSheet: View {
     let store: AppStore
 
     @Environment(\.dismiss) private var dismiss
+    @State private var steamInput = ""
+    @State private var isFetchingSteam = false
+    @State private var fetchedSteam: (details: SteamStoreDetails, protonTier: String?)?
+    @State private var steamError: String?
+
     @State private var title = ""
     @State private var summary = ""
     @State private var statusID = "backlog"
@@ -37,6 +42,36 @@ struct AddGameSheet: View {
             Divider()
 
             Form {
+                Section("Steam Lookup (Optional)") {
+                    HStack(spacing: 8) {
+                        TextField("Steam Store URL or App ID", text: $steamInput, prompt: Text("e.g. 1145360 or store.steampowered.com/app/…"))
+                            .onSubmit {
+                                fetchFromSteam()
+                            }
+                        Button {
+                            fetchFromSteam()
+                        } label: {
+                            if isFetchingSteam {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("Fetch")
+                            }
+                        }
+                        .disabled(steamInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isFetchingSteam)
+                    }
+
+                    if let steamError {
+                        Text(steamError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    } else if let fetchedSteam {
+                        let protonText = fetchedSteam.protonTier.map { " · ProtonDB: \($0.capitalized)" } ?? ""
+                        Text("Matched App \(fetchedSteam.details.appID)\(protonText)")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                }
+
                 Section("Basics") {
                     TextField("Title", text: $title, prompt: Text("e.g. Tunic"))
                     TextField("Short description", text: $summary, prompt: Text("Optional summary"))
@@ -88,14 +123,31 @@ struct AddGameSheet: View {
 
                 Section("Notes") {
                     TextEditor(text: $notes)
-                        .frame(minHeight: 72)
+                        .frame(minHeight: 68)
                 }
             }
             .formStyle(.grouped)
         }
-        .frame(width: 480, height: 500)
+        .frame(width: 500, height: 560)
         .onAppear {
             statusID = store.definitions.defaultStatusID
+        }
+    }
+
+    private func fetchFromSteam() {
+        steamError = nil
+        isFetchingSteam = true
+        let input = steamInput
+        Task {
+            defer { isFetchingSteam = false }
+            do {
+                let result = try await store.fetchSteamDetailsForAdd(input: input)
+                fetchedSteam = result
+                title = result.details.title
+                summary = result.details.shortDescription
+            } catch {
+                steamError = error.localizedDescription
+            }
         }
     }
 
@@ -105,15 +157,40 @@ struct AddGameSheet: View {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
-        store.addManualGame(
-            title: title,
-            summary: summary,
-            statusID: statusID,
-            rating: rating,
-            tags: tags,
-            collectionIDs: Array(selectedCollectionIDs),
-            notes: notes
-        )
+        if let fetchedSteam {
+            var details = fetchedSteam.details
+            let customTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !customTitle.isEmpty {
+                details = SteamStoreDetails(
+                    appID: details.appID,
+                    title: customTitle,
+                    shortDescription: summary.trimmingCharacters(in: .whitespacesAndNewlines),
+                    genres: details.genres,
+                    releaseYear: details.releaseYear,
+                    priceText: details.priceText,
+                    discountPercent: details.discountPercent
+                )
+            }
+            store.addSteamGame(
+                details: details,
+                protonTier: fetchedSteam.protonTier,
+                statusID: statusID,
+                rating: rating,
+                tags: tags,
+                collectionIDs: Array(selectedCollectionIDs),
+                notes: notes
+            )
+        } else {
+            store.addManualGame(
+                title: title,
+                summary: summary,
+                statusID: statusID,
+                rating: rating,
+                tags: tags,
+                collectionIDs: Array(selectedCollectionIDs),
+                notes: notes
+            )
+        }
         dismiss()
     }
 }

@@ -1,7 +1,8 @@
 import Foundation
 import SQLite3
 
-/// Device-local display and shell preferences stored alongside the library.
+/// Device-local display, shell, and non-secret integration preferences.
+/// API keys are never stored here; they live exclusively in Keychain.
 public struct DevicePreferences: Hashable, Codable, Sendable {
     public var sort: SortField
     public var sortDescending: Bool
@@ -11,6 +12,12 @@ public struct DevicePreferences: Hashable, Codable, Sendable {
     public var appearanceMode: String
     public var showHiddenInSidebar: Bool
     public var reduceMotionOverride: Bool
+    public var steamAccountInput: String
+    public var steamID64: String?
+    public var storeCountry: String
+    public var aiProviderID: String
+    public var aiModel: String
+    public var aiLocalEndpoint: String
 
     public init(
         sort: SortField = .title,
@@ -20,7 +27,13 @@ public struct DevicePreferences: Hashable, Codable, Sendable {
         viewModesByScope: [String: LibraryViewMode] = [:],
         appearanceMode: String = "system",
         showHiddenInSidebar: Bool = false,
-        reduceMotionOverride: Bool = false
+        reduceMotionOverride: Bool = false,
+        steamAccountInput: String = "",
+        steamID64: String? = nil,
+        storeCountry: String = "US",
+        aiProviderID: String = "openai",
+        aiModel: String = "gpt-4o-mini",
+        aiLocalEndpoint: String = "http://localhost:11434"
     ) {
         self.sort = sort
         self.sortDescending = sortDescending
@@ -30,6 +43,30 @@ public struct DevicePreferences: Hashable, Codable, Sendable {
         self.appearanceMode = appearanceMode
         self.showHiddenInSidebar = showHiddenInSidebar
         self.reduceMotionOverride = reduceMotionOverride
+        self.steamAccountInput = steamAccountInput
+        self.steamID64 = steamID64
+        self.storeCountry = storeCountry
+        self.aiProviderID = aiProviderID
+        self.aiModel = aiModel
+        self.aiLocalEndpoint = aiLocalEndpoint
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sort = try c.decodeIfPresent(SortField.self, forKey: .sort) ?? .title
+        sortDescending = try c.decodeIfPresent(Bool.self, forKey: .sortDescending) ?? false
+        groupBy = try c.decodeIfPresent(GroupBy.self, forKey: .groupBy) ?? .none
+        gridOptions = try c.decodeIfPresent(GridDisplayOptions.self, forKey: .gridOptions) ?? GridDisplayOptions()
+        viewModesByScope = try c.decodeIfPresent([String: LibraryViewMode].self, forKey: .viewModesByScope) ?? [:]
+        appearanceMode = try c.decodeIfPresent(String.self, forKey: .appearanceMode) ?? "system"
+        showHiddenInSidebar = try c.decodeIfPresent(Bool.self, forKey: .showHiddenInSidebar) ?? false
+        reduceMotionOverride = try c.decodeIfPresent(Bool.self, forKey: .reduceMotionOverride) ?? false
+        steamAccountInput = try c.decodeIfPresent(String.self, forKey: .steamAccountInput) ?? ""
+        steamID64 = try c.decodeIfPresent(String.self, forKey: .steamID64)
+        storeCountry = try c.decodeIfPresent(String.self, forKey: .storeCountry) ?? "US"
+        aiProviderID = try c.decodeIfPresent(String.self, forKey: .aiProviderID) ?? "openai"
+        aiModel = try c.decodeIfPresent(String.self, forKey: .aiModel) ?? "gpt-4o-mini"
+        aiLocalEndpoint = try c.decodeIfPresent(String.self, forKey: .aiLocalEndpoint) ?? "http://localhost:11434"
     }
 }
 

@@ -1,0 +1,158 @@
+import Foundation
+import Testing
+@testable import GameSyncCore
+
+@Suite("Integrations: Steam and AI Validation")
+struct IntegrationsTests {
+    @Test("Steam App ID parser extracts IDs from URLs and raw strings")
+    func parseSteamAppID() {
+        #expect(SteamClient.parseAppID(from: "1145360") == 1145360)
+        #expect(SteamClient.parseAppID(from: "https://store.steampowered.com/app/1145360/Hades/") == 1145360)
+        #expect(SteamClient.parseAppID(from: "https://store.steampowered.com/app/2379780?snr=1_5") == 2379780)
+        #expect(SteamClient.parseAppID(from: "not-a-game") == nil)
+        #expect(SteamClient.parseAppID(from: "0") == nil)
+    }
+
+    @Test("Steam merge preserves all personal edits and never infers status from playtime")
+    func steamMergePreservesPersonalData() throws {
+        let existing = Game(
+            title: "Hades",
+            summary: "Escape the underworld.",
+            personal: PersonalData(
+                statusID: "paused",
+                rating: 10,
+                favorite: true,
+                tags: ["Cozy", "Keep"],
+                notes: "Personal note must survive",
+                activeDeviceID: "steam-deck"
+            ),
+            steam: SteamMetadata(appID: 1145360, playtimeMinutes: 120)
+        )
+
+        let incoming = [
+            SteamOwnedGame(appID: 1145360, name: "Hades", playtimeMinutes: 2400),
+            SteamOwnedGame(appID: 504230, name: "Celeste", playtimeMinutes: 600)
+        ]
+
+        let merged = SteamLibraryMerger.mergeOwnedGames(
+            incoming,
+            into: [existing],
+            defaultStatusID: "backlog"
+        )
+
+        #expect(merged.addedCount == 1)
+        #expect(merged.updatedCount == 1)
+
+        let hades = try #require(merged.games.first { $0.steam?.appID == 1145360 })
+        #expect(hades.playtimeMinutes == 2400)
+        #expect(hades.personal.statusID == "paused")
+        #expect(hades.personal.rating == 10)
+        #expect(hades.personal.favorite == true)
+        #expect(hades.personal.notes == "Personal note must survive")
+        #expect(hades.personal.activeDeviceID == "steam-deck")
+
+        // New game with 600m playtime still starts in defaultStatusID ("backlog"), never auto-marked Playing/Completed.
+        let celeste = try #require(merged.games.first { $0.steam?.appID == 504230 })
+        #expect(celeste.personal.statusID == "backlog")
+        #expect(celeste.playtimeMinutes == 600)
+    }
+
+    @Test("Purchasing a wishlisted game clears wishlist state without duplicating")
+    func purchaseClearsWishlist() throws {
+        let wishlisted = Game(
+            title: "Outer Wilds",
+            summary: "",
+            steam: SteamMetadata(
+                appID: 753640,
+                wishlist: WishlistEntry(priority: 1, removed: false, priceText: "$14.99", discountPercent: 40)
+            )
+        )
+
+        let merged = SteamLibraryMerger.mergeOwnedGames(
+            [SteamOwnedGame(appID: 753640, name: "Outer Wilds", playtimeMinutes: 15)],
+            into: [wishlisted],
+            defaultStatusID: "backlog"
+        )
+
+        #expect(merged.games.count == 1)
+        #expect(merged.games[0].isWishlisted == false)
+        #expect(merged.games[0].playtimeMinutes == 15)
+    }
+
+    @Test("AI profile validator accepts valid profiles and rejects unknown IDs or invalid ranges")
+    func aiProfileValidation() throws {
+        let validID = UUID()
+        let unknownID = UUID()
+        let badRangeID = UUID()
+
+        let rawResponse = """
+        ```json
+        {
+          "games": [
+            {
+              "game_id": "\(validID.uuidString)",
+              "mechanical_effort": "low",
+              "cognitive_effort": "low",
+              "narrative_effort": "low",
+              "onboarding_effort": "low",
+              "stopping": "flexible",
+              "min_session_minutes": 10,
+              "ideal_session_minutes": 25,
+              "setup_minutes": 1,
+              "activities": ["explore", "invalid_activity"]
+            },
+            {
+              "game_id": "\(unknownID.uuidString)",
+              "mechanical_effort": "low",
+              "cognitive_effort": "low",
+              "narrative_effort": "low",
+              "onboarding_effort": "low",
+              "stopping": "flexible",
+              "min_session_minutes": 10,
+              "ideal_session_minutes": 25,
+              "setup_minutes": 1,
+              "activities": ["runs"]
+            },
+            {
+              "game_id": "\(badRangeID.uuidString)",
+              "mechanical_effort": "low",
+              "cognitive_effort": "low",
+              "narrative_effort": "low",
+              "onboarding_effort": "low",
+              "stopping": "flexible",
+              "min_session_minutes": 60,
+              "ideal_session_minutes": 20,
+              "setup_minutes": 2,
+              "activities": ["runs"]
+            }
+          ]
+        }
+        ```
+        """
+
+        let result = AIProfileValidator.parseAndValidate(
+            rawText: rawResponse,
+            allowedGameIDs: [validID, badRangeID]
+        )
+
+        #expect(result.profilesByGameID.count == 1)
+        #expect(result.rejectedCount == 2)
+        let profile = try #require(result.profilesByGameID[validID])
+        #expect(profile.minSessionMinutes == 10)
+        #expect(profile.idealSessionMinutes == 25)
+        #expect(profile.activities == [.explore])
+        #expect(profile.isBrainDeadFriendly == true)
+    }
+
+    @Test("Ollama local endpoint appends /v1 and rejects non-HTTP schemes")
+    func ollamaEndpointResolution() throws {
+        let ollama = try #require(AIProviderDescriptor.provider(id: "ollama"))
+        let config = AIConnectionConfig(provider: ollama, model: "llama3.2", apiKey: nil, localEndpoint: "http://localhost:11434/")
+        #expect(try config.resolvedBaseURL().absoluteString == "http://localhost:11434/v1")
+
+        let badConfig = AIConnectionConfig(provider: ollama, model: "llama3.2", apiKey: nil, localEndpoint: "file:///etc/passwd")
+        #expect(throws: AIClientError.self) {
+            _ = try badConfig.resolvedBaseURL()
+        }
+    }
+}

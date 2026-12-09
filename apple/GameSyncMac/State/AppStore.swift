@@ -143,11 +143,34 @@ final class AppStore {
         didSet { persistPreferencesIfReady() }
     }
 
+    // Integration settings (non-secret; API keys live exclusively in Keychain)
+    var steamAccountInput = "" {
+        didSet { persistPreferencesIfReady() }
+    }
+    var steamID64: String? {
+        didSet { persistPreferencesIfReady() }
+    }
+    var storeCountry = "US" {
+        didSet { persistPreferencesIfReady() }
+    }
+    var aiProviderID = "openai" {
+        didSet { persistPreferencesIfReady() }
+    }
+    var aiModel = "gpt-4o-mini" {
+        didSet { persistPreferencesIfReady() }
+    }
+    var aiLocalEndpoint = "http://localhost:11434" {
+        didSet { persistPreferencesIfReady() }
+    }
+
     // Overlays & background status
     var showQuickOpen = false
     var showAddGameSheet = false
     var isSyncingSteam = false
     var lastSteamSyncMessage: String?
+    var isAnalyzingAI = false
+    var aiProgressMessage: String?
+    var installedSteamAppIDs: Set<Int> = []
     var toasts: [ToastItem] = []
 
     // Play now
@@ -160,6 +183,8 @@ final class AppStore {
 
     @ObservationIgnored private var database: LibraryDatabase?
     @ObservationIgnored private var isHydrating = true
+    @ObservationIgnored private var steamSyncTask: Task<Void, Never>?
+    @ObservationIgnored private var aiAnalysisTask: Task<Void, Never>?
 
     init() {
         self.definitions = LibraryDefinitions()
@@ -189,6 +214,7 @@ final class AppStore {
         }
 
         self.isHydrating = false
+        self.installedSteamAppIDs = LocalSteamService.installedAppIDs()
     }
 
     var databaseFileURL: URL {
@@ -723,23 +749,325 @@ final class AppStore {
         pushToast(title: "Session finished", detail: session.gameTitle)
     }
 
-    // MARK: - Sync placeholder (wired to real Steam API in Batch 4)
+    // MARK: - Steam sync, ProtonDB, Local Steam, and AI integrations
+
+    func isInstalledLocally(_ game: Game) -> Bool {
+        guard let appID = game.steam?.appID else { return false }
+        return installedSteamAppIDs.contains(appID)
+    }
+
+    func refreshInstalledSteamGames() {
+        installedSteamAppIDs = LocalSteamService.installedAppIDs()
+    }
+
+    func launchInSteam(_ game: Game) {
+        guard let appID = game.steam?.appID else { return }
+        if LocalSteamService.launch(appID: appID) {
+            pushToast(kind: .info, title: "Launching in Steam", detail: game.title)
+        } else {
+            pushToast(kind: .warning, title: "Could not open Steam", detail: game.title)
+        }
+    }
+
+    func readSecret(_ key: SecretKey) -> String {
+        (try? KeychainStore.read(key)) ?? ""
+    }
+
+    func saveSecret(_ value: String, for key: SecretKey) {
+        do {
+            try KeychainStore.save(value, for: key)
+        } catch {
+            pushToast(kind: .warning, title: "Keychain save failed", detail: error.localizedDescription)
+        }
+    }
+
+    func cancelSteamSync() {
+        steamSyncTask?.cancel()
+        steamSyncTask = nil
+        isSyncingSteam = false
+        lastSteamSyncMessage = "Sync cancelled"
+        pushToast(kind: .info, title: "Steam sync cancelled")
+    }
 
     func triggerSteamSync() {
         guard !isSyncingSteam else { return }
-        isSyncingSteam = true
-        lastSteamSyncMessage = "Checking Steam library…"
 
-        Task {
-            try? await Task.sleep(for: .milliseconds(1200))
-            isSyncingSteam = false
-            lastSteamSyncMessage = "Library saved locally"
+        let apiKey = readSecret(.steamAPIKey).trimmingCharacters(in: .whitespacesAndNewlines)
+        let accountInput = steamAccountInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !apiKey.isEmpty, !accountInput.isEmpty else {
             pushToast(
                 kind: .info,
-                title: "Steam sync ready in Batch 4",
-                detail: "\(games.count) games safely persisted in SQLite"
+                title: "Connect Steam in Settings",
+                detail: "Add your SteamID64 and Steam Web API key in Settings → Steam & AI."
             )
+            return
         }
+
+        isSyncingSteam = true
+        lastSteamSyncMessage = "Resolving Steam account…"
+
+        let country = storeCountry
+        let client = SteamClient()
+        let coversDir = AppStoragePaths.coversDirectory
+
+        steamSyncTask = Task {
+            defer {
+                isSyncingSteam = false
+                steamSyncTask = nil
+            }
+
+            do {
+                let resolvedID = try await client.resolveAccount(apiKey: apiKey, input: accountInput)
+                try Task.checkCancellation()
+                steamID64 = resolvedID
+
+                lastSteamSyncMessage = "Fetching owned Steam games…"
+                let owned = try await client.fetchOwnedGames(apiKey: apiKey, steamID64: resolvedID)
+                try Task.checkCancellation()
+
+                // Stage 1: merge owned games (preserves all personal fields; never infers status).
+                let ownedMerge = SteamLibraryMerger.mergeOwnedGames(
+                    owned,
+                    into: games,
+                    defaultStatusID: definitions.defaultStatusID
+                )
+                games = ownedMerge.games
+                try database?.upsertGames(games, markPersonalDirty: false)
+
+                // Stage 1b: wishlist (best effort; private wishlists do not fail owned sync).
+                lastSteamSyncMessage = "Checking Steam wishlist…"
+                if let wishlistItems = try? await client.fetchWishlist(steamID64: resolvedID), !wishlistItems.isEmpty {
+                    let wishMerge = SteamLibraryMerger.mergeWishlist(wishlistItems, into: games)
+                    games = wishMerge.games
+                    try database?.upsertGames(games, markPersonalDirty: false)
+                }
+
+                // Stage 2: bounded store details & cover fetch for games missing metadata/covers.
+                let needsMetadata = games.filter { game in
+                    guard let steam = game.steam else { return false }
+                    let missingDetails = game.summary.isEmpty || (game.isWishlisted && steam.wishlist?.priceText == nil)
+                    let missingCover = game.coverResource == nil
+                    return missingDetails || missingCover
+                }
+                let batch = Array(needsMetadata.prefix(24))
+                for (offset, target) in batch.enumerated() {
+                    try Task.checkCancellation()
+                    guard let appID = target.steam?.appID else { continue }
+                    lastSteamSyncMessage = "Fetching details (\(offset + 1)/\(batch.count))…"
+
+                    var updated = games.first { $0.id == target.id } ?? target
+                    var changed = false
+
+                    if updated.summary.isEmpty || updated.isWishlisted {
+                        if let details = try? await client.fetchStoreDetails(appID: appID, country: country) {
+                            SteamLibraryMerger.applyStoreDetails(details, to: &updated)
+                            changed = true
+                        }
+                    }
+
+                    if updated.coverResource == nil {
+                        let filename = "\(updated.id.uuidString.lowercased()).jpg"
+                        let destURL = coversDir.appendingPathComponent(filename)
+                        if await client.downloadCover(appID: appID, to: destURL) {
+                            updated.coverResource = "local:\(filename)"
+                            changed = true
+                        }
+                    }
+
+                    if changed, let idx = games.firstIndex(where: { $0.id == updated.id }) {
+                        games[idx] = updated
+                        try? database?.upsertGame(updated, markPersonalDirty: false)
+                    }
+                }
+
+                refreshInstalledSteamGames()
+                lastSteamSyncMessage = "Synced \(owned.count) Steam games"
+                pushToast(
+                    kind: .success,
+                    title: "Steam sync complete",
+                    detail: "\(ownedMerge.addedCount) added, \(ownedMerge.updatedCount) updated"
+                )
+            } catch is CancellationError {
+                lastSteamSyncMessage = "Sync cancelled"
+            } catch {
+                lastSteamSyncMessage = error.localizedDescription
+                pushToast(kind: .warning, title: "Steam sync failed", detail: error.localizedDescription)
+            }
+        }
+    }
+
+    func fetchSteamDetailsForAdd(input: String) async throws -> (details: SteamStoreDetails, protonTier: String?) {
+        guard let appID = SteamClient.parseAppID(from: input) else {
+            throw SteamClientError.invalidAccountInput
+        }
+        let client = SteamClient()
+        let proton = ProtonDBClient()
+        async let detailsTask = client.fetchStoreDetails(appID: appID, country: storeCountry)
+        async let protonTask = proton.fetchTier(appID: appID)
+
+        guard let details = try await detailsTask else {
+            throw SteamClientError.invalidResponse
+        }
+        let tier = await protonTask
+        return (details, tier)
+    }
+
+    func addSteamGame(
+        details: SteamStoreDetails,
+        protonTier: String?,
+        statusID: String,
+        rating: Int?,
+        tags: [String],
+        collectionIDs: [UUID],
+        notes: String
+    ) {
+        let gameID = UUID()
+        let newGame = Game(
+            id: gameID,
+            title: details.title,
+            summary: details.shortDescription,
+            coverResource: nil,
+            personal: PersonalData(
+                statusID: statusID,
+                rating: rating,
+                favorite: false,
+                hidden: false,
+                tags: tags,
+                notes: notes,
+                collectionIDs: collectionIDs,
+                boardOrder: games.count
+            ),
+            steam: SteamMetadata(
+                appID: details.appID,
+                genres: details.genres,
+                releaseYear: details.releaseYear,
+                protonDBTier: protonTier
+            )
+        )
+
+        insertGameWithUndo(newGame, actionName: "Add \(details.title)")
+        openedGameID = gameID
+        pushToast(title: "Added from Steam", detail: details.title)
+
+        // Download cover asynchronously without blocking the UI.
+        let appID = details.appID
+        let coversDir = AppStoragePaths.coversDirectory
+        Task {
+            let filename = "\(gameID.uuidString.lowercased()).jpg"
+            let dest = coversDir.appendingPathComponent(filename)
+            if await SteamClient().downloadCover(appID: appID, to: dest),
+               let idx = games.firstIndex(where: { $0.id == gameID }) {
+                games[idx].coverResource = "local:\(filename)"
+                try? database?.upsertGame(games[idx], markPersonalDirty: false)
+            }
+        }
+    }
+
+    func fetchProtonDBTier(for gameID: UUID) {
+        guard let game = game(id: gameID), let appID = game.steam?.appID else { return }
+        Task {
+            guard let tier = await ProtonDBClient().fetchTier(appID: appID),
+                  let idx = games.firstIndex(where: { $0.id == gameID }) else {
+                pushToast(kind: .info, title: "No ProtonDB summary found", detail: game.title)
+                return
+            }
+            games[idx].steam?.protonDBTier = tier
+            try? database?.upsertGame(games[idx], markPersonalDirty: false)
+            pushToast(title: "ProtonDB updated", detail: "\(game.title): \(tier.capitalized)")
+        }
+    }
+
+    private func currentAIConfig() -> AIConnectionConfig? {
+        guard let provider = AIProviderDescriptor.provider(id: aiProviderID) else { return nil }
+        let key = provider.isLocal ? nil : readSecret(.aiProviderKey(provider.id))
+        let model = aiModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return AIConnectionConfig(
+            provider: provider,
+            model: model.isEmpty ? provider.defaultModel : model,
+            apiKey: key,
+            localEndpoint: aiLocalEndpoint
+        )
+    }
+
+    func testAIConnection() {
+        guard let config = currentAIConfig() else { return }
+        isAnalyzingAI = true
+        aiProgressMessage = "Testing \(config.provider.name)…"
+
+        aiAnalysisTask = Task {
+            defer {
+                isAnalyzingAI = false
+                aiAnalysisTask = nil
+            }
+            do {
+                let reply = try await AIClient().testConnection(config: config)
+                aiProgressMessage = "Connected (\(reply.prefix(24)))"
+                pushToast(kind: .success, title: "\(config.provider.name) connected", detail: config.model)
+            } catch {
+                aiProgressMessage = error.localizedDescription
+                pushToast(kind: .warning, title: "AI connection failed", detail: error.localizedDescription)
+            }
+        }
+    }
+
+    func cancelAIAnalysis() {
+        aiAnalysisTask?.cancel()
+        aiAnalysisTask = nil
+        isAnalyzingAI = false
+        aiProgressMessage = "Analysis cancelled"
+    }
+
+    func analyzeGamesWithAI(_ targets: [Game]) {
+        guard !isAnalyzingAI, !targets.isEmpty else { return }
+        guard let config = currentAIConfig() else { return }
+
+        isAnalyzingAI = true
+        aiProgressMessage = "Analyzing \(targets.count) \(targets.count == 1 ? "game" : "games") with \(config.provider.name)…"
+
+        aiAnalysisTask = Task {
+            defer {
+                isAnalyzingAI = false
+                aiAnalysisTask = nil
+            }
+            do {
+                let client = AIClient()
+                var savedCount = 0
+                let chunkSize = 5
+
+                for start in stride(from: 0, to: targets.count, by: chunkSize) {
+                    try Task.checkCancellation()
+                    let end = min(start + chunkSize, targets.count)
+                    let chunk = Array(targets[start..<end])
+                    aiProgressMessage = "Analyzing \(start + 1)–\(end) of \(targets.count)…"
+
+                    let output = try await client.analyzePlayNowProfiles(for: chunk, config: config)
+                    for (gameID, profile) in output.profilesByGameID {
+                        guard let idx = games.firstIndex(where: { $0.id == gameID }) else { continue }
+                        // Never overwrite personal.playNowOverride; AI writes only to playNowProfile.
+                        games[idx].playNowProfile = profile
+                        try? database?.upsertGame(games[idx], markPersonalDirty: true)
+                        savedCount += 1
+                    }
+                }
+
+                aiProgressMessage = "Saved \(savedCount) AI \(savedCount == 1 ? "profile" : "profiles")"
+                pushToast(kind: .success, title: "AI analysis complete", detail: "\(savedCount) profiles updated")
+            } catch is CancellationError {
+                aiProgressMessage = "Analysis cancelled"
+            } catch {
+                aiProgressMessage = error.localizedDescription
+                pushToast(kind: .warning, title: "AI analysis failed", detail: error.localizedDescription)
+            }
+        }
+    }
+
+    func analyzeMissingProfilesWithAI() {
+        let missing = games.filter { !$0.personal.hidden && !$0.isWishlisted && $0.playNowProfile == nil }
+        if missing.isEmpty {
+            pushToast(kind: .info, title: "All owned games have profiles", detail: "Select a game to re-analyze individually.")
+            return
+        }
+        analyzeGamesWithAI(missing)
     }
 
     // MARK: - Toasts
@@ -773,6 +1101,12 @@ final class AppStore {
         self.appearanceMode = AppAppearanceMode(rawValue: snapshot.preferences.appearanceMode) ?? .system
         self.showHiddenInSidebar = snapshot.preferences.showHiddenInSidebar
         self.reduceMotionOverride = snapshot.preferences.reduceMotionOverride
+        self.steamAccountInput = snapshot.preferences.steamAccountInput
+        self.steamID64 = snapshot.preferences.steamID64
+        self.storeCountry = snapshot.preferences.storeCountry
+        self.aiProviderID = snapshot.preferences.aiProviderID
+        self.aiModel = snapshot.preferences.aiModel
+        self.aiLocalEndpoint = snapshot.preferences.aiLocalEndpoint
     }
 
     @discardableResult
@@ -890,7 +1224,13 @@ final class AppStore {
             viewModesByScope: viewModesByScope,
             appearanceMode: appearanceMode.rawValue,
             showHiddenInSidebar: showHiddenInSidebar,
-            reduceMotionOverride: reduceMotionOverride
+            reduceMotionOverride: reduceMotionOverride,
+            steamAccountInput: steamAccountInput,
+            steamID64: steamID64,
+            storeCountry: storeCountry,
+            aiProviderID: aiProviderID,
+            aiModel: aiModel,
+            aiLocalEndpoint: aiLocalEndpoint
         )
         do {
             try database?.savePreferences(prefs)

@@ -100,6 +100,17 @@ struct GameDetailSheet: View {
                 )
                 .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
 
+                if store.isInstalledLocally(game) {
+                    Button {
+                        store.launchInSteam(game)
+                    } label: {
+                        Label("Launch in Steam", systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                }
+
                 if let steam = game.steam {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Playtime")
@@ -440,6 +451,12 @@ private struct PlayNowProfileEditorSection: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button("Analyze with AI") {
+                    store.analyzeGamesWithAI([game])
+                }
+                .controlSize(.small)
+                .disabled(store.isAnalyzingAI)
+
                 if hasOverride {
                     Button("Reset to Estimate") {
                         store.setPlayNowOverride(nil, for: game.id)
@@ -637,6 +654,25 @@ private struct BestOnDetailSection: View {
                 Text("Personal choices override the displayed Best on label without replacing setup evidence.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            if let steam = game.steam {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("ProtonDB (community report)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(steam.protonDBTier.map { $0.capitalized } ?? "Not fetched yet")
+                            .font(.callout.weight(.medium))
+                    }
+                    Spacer()
+                    Button(steam.protonDBTier == nil ? "Fetch ProtonDB" : "Refresh") {
+                        store.fetchProtonDBTier(for: game.id)
+                    }
+                    .controlSize(.small)
+                }
+                .padding(12)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
             if let assessment = game.bestOn {

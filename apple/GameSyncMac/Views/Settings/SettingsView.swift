@@ -15,7 +15,7 @@ struct SettingsView: View {
             }
 
             Tab("Steam & AI", systemImage: "sparkles") {
-                IntegrationsSettingsTab()
+                IntegrationsSettingsTab(store: store)
             }
 
             Tab("Appearance", systemImage: "paintbrush") {
@@ -156,21 +156,125 @@ private struct SyncSettingsTab: View {
 }
 
 private struct IntegrationsSettingsTab: View {
+    @Bindable var store: AppStore
+    @State private var steamAPIKey = ""
+    @State private var aiAPIKey = ""
+
+    private var selectedProvider: AIProviderDescriptor {
+        AIProviderDescriptor.provider(id: store.aiProviderID) ?? AIProviderDescriptor.all[0]
+    }
+
     var body: some View {
         Form {
             Section("Steam") {
-                Text("Connect your Steam Web API key and SteamID64 in Batch 4 to sync owned games, playtime, covers, and wishlist prices.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                TextField(
+                    "SteamID64 or profile URL",
+                    text: $store.steamAccountInput,
+                    prompt: Text("76561198… or steamcommunity.com/id/…")
+                )
+
+                SecureField("Steam Web API Key", text: $steamAPIKey, prompt: Text("Stored in macOS Keychain"))
+                    .onChange(of: steamAPIKey) { _, newValue in
+                        store.saveSecret(newValue, for: .steamAPIKey)
+                    }
+
+                Picker("Store Region", selection: $store.storeCountry) {
+                    Text("United States (US)").tag("US")
+                    Text("European Union (DE)").tag("DE")
+                    Text("United Kingdom (GB)").tag("GB")
+                    Text("Canada (CA)").tag("CA")
+                    Text("Australia (AU)").tag("AU")
+                    Text("Japan (JP)").tag("JP")
+                }
+
+                HStack {
+                    if store.isSyncingSteam {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(store.lastSteamSyncMessage ?? "Syncing…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Cancel") {
+                            store.cancelSteamSync()
+                        }
+                    } else {
+                        Text(store.lastSteamSyncMessage ?? "Locally installed on this Mac: \(store.installedSteamAppIDs.count) Steam games")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Sync Steam Now") {
+                            store.triggerSteamSync()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
             }
 
-            Section("AI Analysis") {
-                Text("OpenAI, Anthropic, and local Ollama endpoints for Play now profile enrichment arrive in Batch 4.")
+            Section("AI Profile Analysis") {
+                Picker("Provider", selection: $store.aiProviderID) {
+                    ForEach(AIProviderDescriptor.all) { provider in
+                        Text(provider.name).tag(provider.id)
+                    }
+                }
+                .onChange(of: store.aiProviderID) { _, newID in
+                    if let provider = AIProviderDescriptor.provider(id: newID) {
+                        store.aiModel = provider.defaultModel
+                        aiAPIKey = provider.isLocal ? "" : store.readSecret(.aiProviderKey(provider.id))
+                    }
+                }
+
+                TextField("Model", text: $store.aiModel, prompt: Text(selectedProvider.defaultModel))
+
+                if selectedProvider.isLocal {
+                    TextField("Local server URL", text: $store.aiLocalEndpoint, prompt: Text("http://localhost:11434"))
+                } else {
+                    SecureField("\(selectedProvider.name) API Key", text: $aiAPIKey, prompt: Text("Stored in macOS Keychain"))
+                        .onChange(of: aiAPIKey) { _, newValue in
+                            store.saveSecret(newValue, for: .aiProviderKey(selectedProvider.id))
+                        }
+                }
+
+                HStack {
+                    if store.isAnalyzingAI {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(store.aiProgressMessage ?? "Working…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Cancel") {
+                            store.cancelAIAnalysis()
+                        }
+                    } else {
+                        if let status = store.aiProgressMessage {
+                            Text(status)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button("Test Connection") {
+                            store.testAIConnection()
+                        }
+                        Button("Analyze Missing") {
+                            store.analyzeMissingProfilesWithAI()
+                        }
+                    }
+                }
+
+                Text("AI analysis updates Play now suggestions without ever overwriting your manual overrides.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            steamAPIKey = store.readSecret(.steamAPIKey)
+            if !selectedProvider.isLocal {
+                aiAPIKey = store.readSecret(.aiProviderKey(selectedProvider.id))
+            }
+        }
     }
 }
 

@@ -434,6 +434,9 @@ public struct SteamMetadata: Hashable, Codable, Sendable {
     public var platformPlaytime: PlatformPlaytime
     public var lastPlayedDaysAgo: Int?
     public var wishlist: WishlistEntry?
+    public var releaseYear: String?
+    /// Separate from Valve's Steam Deck assessment; never relabeled as Deck Verified.
+    public var protonDBTier: String?
 
     public init(
         appID: Int,
@@ -442,7 +445,9 @@ public struct SteamMetadata: Hashable, Codable, Sendable {
         playtimeMinutes: Int = 0,
         platformPlaytime: PlatformPlaytime = PlatformPlaytime(),
         lastPlayedDaysAgo: Int? = nil,
-        wishlist: WishlistEntry? = nil
+        wishlist: WishlistEntry? = nil,
+        releaseYear: String? = nil,
+        protonDBTier: String? = nil
     ) {
         self.appID = appID
         self.genres = genres
@@ -451,6 +456,8 @@ public struct SteamMetadata: Hashable, Codable, Sendable {
         self.platformPlaytime = platformPlaytime
         self.lastPlayedDaysAgo = lastPlayedDaysAgo
         self.wishlist = wishlist
+        self.releaseYear = releaseYear
+        self.protonDBTier = protonDBTier
     }
 }
 
