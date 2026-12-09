@@ -1,0 +1,137 @@
+import Foundation
+import Testing
+@testable import GameSyncCore
+
+@Suite("GameSyncCore")
+struct GameSyncCoreTests {
+    @Test("Demo library loads all bundled games, covers, collections, and profiles")
+    func demoLibraryLoads() throws {
+        let demo = try DemoLibrary.load()
+        #expect(demo.games.count == 12)
+        #expect(demo.definitions.collections.count >= 2)
+
+        for game in demo.games {
+            let coverURL = DemoLibrary.coverURL(for: game.coverResource)
+            #expect(coverURL != nil, "Expected bundled cover for \(game.title)")
+            #expect(game.playNowProfile != nil, "Expected Play now profile for \(game.title)")
+        }
+    }
+
+    @Test("Hidden and wishlisted games stay isolated from standard scopes")
+    func scopeIsolation() throws {
+        let demo = try DemoLibrary.load()
+        var games = demo.games
+
+        // Mark Hades as hidden; Outer Wilds is already wishlisted in fixtures.
+        let hadesIndex = try #require(games.firstIndex { $0.title == "Hades" })
+        games[hadesIndex].personal.hidden = true
+
+        let allGames = LibraryQuery.filteredAndSorted(
+            games: games,
+            definitions: demo.definitions,
+            scope: .all,
+            filter: LibraryFilter(),
+            sort: .title,
+            descending: false
+        )
+        #expect(!allGames.contains { $0.title == "Hades" })
+        #expect(!allGames.contains { $0.title == "Outer Wilds" })
+
+        let hiddenCount = LibraryQuery.count(games: games, in: .hidden)
+        #expect(hiddenCount == 1)
+
+        let wishlistGames = LibraryQuery.filteredAndSorted(
+            games: games,
+            definitions: demo.definitions,
+            scope: .wishlist,
+            filter: LibraryFilter(),
+            sort: .title,
+            descending: false
+        )
+        #expect(wishlistGames.map(\.title) == ["Hogwarts Legacy", "Outer Wilds"])
+    }
+
+    @Test("Search, status filter, and favorites compose cleanly")
+    func composedFilters() throws {
+        let demo = try DemoLibrary.load()
+        let filter = LibraryFilter(searchText: "roguelike", statusID: "playing", favoritesOnly: true)
+        let results = LibraryQuery.filteredAndSorted(
+            games: demo.games,
+            definitions: demo.definitions,
+            scope: .all,
+            filter: filter,
+            sort: .title,
+            descending: false
+        )
+        #expect(results.map(\.title) == ["Hades"])
+    }
+
+    @Test("Grouping by collection includes multi-collection membership and No collection")
+    func collectionGrouping() throws {
+        let demo = try DemoLibrary.load()
+        let owned = LibraryQuery.filteredAndSorted(
+            games: demo.games,
+            definitions: demo.definitions,
+            scope: .all,
+            filter: LibraryFilter(),
+            sort: .title,
+            descending: false
+        )
+        let sections = LibraryQuery.sections(from: owned, definitions: demo.definitions, groupBy: .collection)
+        #expect(sections.contains { $0.title == "Cozy evenings" })
+        #expect(sections.contains { $0.title == "Roguelike runs" })
+        #expect(sections.last?.title == "No collection")
+
+        // Balatro belongs to both collections.
+        let balatroAppearances = sections.filter { section in
+            section.games.contains { $0.title == "Balatro" }
+        }
+        #expect(balatroAppearances.count == 2)
+    }
+
+    @Test("Play now excludes hidden, wishlisted, completed, and dropped games")
+    func playNowEligibility() throws {
+        let demo = try DemoLibrary.load()
+        var games = demo.games
+        let hadesIndex = try #require(games.firstIndex { $0.title == "Hades" })
+        games[hadesIndex].personal.hidden = true
+
+        let picks = PlayNowSelector.pick(
+            from: games,
+            definitions: demo.definitions,
+            request: PlayNowRequest(timeBudget: .unlimited, energy: .medium),
+            limit: 12
+        )
+
+        #expect(!picks.contains { $0.game.title == "Hades" })
+        #expect(!picks.contains { $0.game.title == "Outer Wilds" })
+        #expect(!picks.contains { $0.game.personal.statusID == "completed" })
+        #expect(!picks.contains { $0.game.personal.statusID == "dropped" })
+    }
+
+    @Test("Play now respects Brain dead and activity filters")
+    func playNowConstraints() throws {
+        let demo = try DemoLibrary.load()
+        let picks = PlayNowSelector.pick(
+            from: demo.games,
+            definitions: demo.definitions,
+            request: PlayNowRequest(timeBudget: .minutes30, energy: .low, activity: .runs, brainDead: true),
+            limit: 3
+        )
+        #expect(!picks.isEmpty)
+        for pick in picks {
+            let profile = try #require(pick.game.playNowProfile)
+            #expect(profile.cognitiveEffort != .high)
+            #expect(profile.activities.contains(.runs))
+        }
+    }
+
+    @Test("Smart groups compute non-empty bands and genres")
+    func smartGroups() throws {
+        let demo = try DemoLibrary.load()
+        let groups = LibraryQuery.smartGroups(from: demo.games)
+        #expect(groups.count == SmartKind.allCases.count)
+        let genres = try #require(groups.first { $0.kind == .genre })
+        #expect(!genres.items.isEmpty)
+    }
+}

@@ -9,6 +9,7 @@ Track games. Browse covers. Find something that fits your mood, time, and energy
 | Document | Purpose |
 | --- | --- |
 | [App plan](app-plan.md) | Scope, architecture, data rules, milestones, and acceptance checks |
+| [Apple-native rewrite](apple-native.md) | Native macOS + iOS direction, iCloud sync, and batch roadmap |
 | [Guardrails](guardrails.md) | Code quality, tests, writing, and efficient agent work |
 | [Design](design.md) | Eagle GUI reference and design rules |
 | [Latest log](logs/2026-10-11-windows-first-run.md) | First Windows build, storage fixes, and platform checks |
