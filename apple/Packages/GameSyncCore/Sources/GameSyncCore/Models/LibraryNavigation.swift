@@ -84,6 +84,7 @@ public enum GroupBy: String, CaseIterable, Identifiable, Hashable, Codable, Send
     case none
     case status
     case collection
+    case device
 
     public var id: String { rawValue }
 
@@ -92,6 +93,7 @@ public enum GroupBy: String, CaseIterable, Identifiable, Hashable, Codable, Send
         case .none: "None"
         case .status: "Status"
         case .collection: "Collection"
+        case .device: "Device"
         }
     }
 }
@@ -111,22 +113,25 @@ public struct LibraryFilter: Hashable, Sendable {
     public var searchText: String
     public var statusID: String?
     public var collectionID: UUID?
+    public var deviceID: String?
     public var favoritesOnly: Bool
 
     public init(
         searchText: String = "",
         statusID: String? = nil,
         collectionID: UUID? = nil,
+        deviceID: String? = nil,
         favoritesOnly: Bool = false
     ) {
         self.searchText = searchText
         self.statusID = statusID
         self.collectionID = collectionID
+        self.deviceID = deviceID
         self.favoritesOnly = favoritesOnly
     }
 
     public var hasActiveFacets: Bool {
-        statusID != nil || collectionID != nil || favoritesOnly
+        statusID != nil || collectionID != nil || deviceID != nil || favoritesOnly
     }
 
     public var isEmpty: Bool {
@@ -135,6 +140,8 @@ public struct LibraryFilter: Hashable, Sendable {
 }
 
 public enum SmartKind: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case device
+    case bestOn
     case rating
     case playtime
     case genre
@@ -144,6 +151,8 @@ public enum SmartKind: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     public var label: String {
         switch self {
+        case .device: "Devices"
+        case .bestOn: "Best on"
         case .rating: "Rating"
         case .playtime: "Playtime"
         case .genre: "Genres"
@@ -153,6 +162,8 @@ public enum SmartKind: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     public var symbolName: String {
         switch self {
+        case .device: "gamecontroller"
+        case .bestOn: "checkmark.seal"
         case .rating: "star"
         case .playtime: "clock"
         case .genre: "sparkles"
@@ -216,6 +227,8 @@ public enum PlaytimeBand: String, CaseIterable, Hashable, Sendable {
 }
 
 public enum SmartRule: Hashable, Sendable {
+    case device(id: String, name: String)
+    case bestOn(BestOnTarget)
     case rating(RatingBand)
     case playtime(PlaytimeBand)
     case genre(String)
@@ -223,6 +236,8 @@ public enum SmartRule: Hashable, Sendable {
 
     public var label: String {
         switch self {
+        case .device(_, let name): name
+        case .bestOn(let target): target.label
         case .rating(let band): band.label
         case .playtime(let band): band.label
         case .genre(let name): name
@@ -232,6 +247,8 @@ public enum SmartRule: Hashable, Sendable {
 
     public var persistenceKey: String {
         switch self {
+        case .device(let id, _): "device:\(id)"
+        case .bestOn(let target): "bestOn:\(target.rawValue)"
         case .rating(let band): "rating:\(band.rawValue)"
         case .playtime(let band): "playtime:\(band.rawValue)"
         case .genre(let name): "genre:\(name)"
@@ -241,6 +258,10 @@ public enum SmartRule: Hashable, Sendable {
 
     public func matches(_ game: Game) -> Bool {
         switch self {
+        case .device(let id, _):
+            game.associatedDeviceIDs.contains(id)
+        case .bestOn(let target):
+            game.effectiveBestOn == target
         case .rating(let band):
             band.matches(rating: game.personal.rating)
         case .playtime(let band):
@@ -288,6 +309,17 @@ public struct GameSection: Identifiable, Hashable, Sendable {
     }
 }
 
+public struct DevicePlayingGroup: Identifiable, Hashable, Sendable {
+    public var id: String { device.id }
+    public let device: GamingDevice
+    public let games: [Game]
+
+    public init(device: GamingDevice, games: [Game]) {
+        self.device = device
+        self.games = games
+    }
+}
+
 public struct HomeSummary: Hashable, Sendable {
     public let totalOwned: Int
     public let playingCount: Int
@@ -295,6 +327,7 @@ public struct HomeSummary: Hashable, Sendable {
     public let wishlistCount: Int
     public let totalHours: Int
     public let continuePlaying: [Game]
+    public let playingByDevice: [DevicePlayingGroup]
     public let favorites: [Game]
 
     public init(
@@ -304,6 +337,7 @@ public struct HomeSummary: Hashable, Sendable {
         wishlistCount: Int,
         totalHours: Int,
         continuePlaying: [Game],
+        playingByDevice: [DevicePlayingGroup] = [],
         favorites: [Game]
     ) {
         self.totalOwned = totalOwned
@@ -312,6 +346,7 @@ public struct HomeSummary: Hashable, Sendable {
         self.wishlistCount = wishlistCount
         self.totalHours = totalHours
         self.continuePlaying = continuePlaying
+        self.playingByDevice = playingByDevice
         self.favorites = favorites
     }
 }

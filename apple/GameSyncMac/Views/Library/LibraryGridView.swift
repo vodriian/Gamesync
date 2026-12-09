@@ -38,8 +38,7 @@ struct LibraryGridView: View {
                                         store.selectedGameIDs = [game.id]
                                     },
                                     onOpen: {
-                                        store.selectedGameIDs = [game.id]
-                                        store.openedGameID = game.id
+                                        store.openGame(game.id)
                                     }
                                 )
                                 .contextMenu {
@@ -52,6 +51,32 @@ struct LibraryGridView: View {
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 20)
+        }
+        .focusable()
+        .focusEffectDisabled()
+        .onMoveCommand { direction in
+            switch direction {
+            case .left: store.stepSelection(by: -1)
+            case .right: store.stepSelection(by: 1)
+            case .up: store.stepSelection(by: -4)
+            case .down: store.stepSelection(by: 4)
+            default: break
+            }
+        }
+        .onKeyPress(.return) {
+            store.openSelectedGame()
+            return .handled
+        }
+        .onKeyPress(.space) {
+            store.openSelectedGame()
+            return .handled
+        }
+        .onKeyPress(characters: CharacterSet(charactersIn: "fF")) { _ in
+            if let id = store.selectedGameIDs.first {
+                store.toggleFavorite(for: id)
+                return .handled
+            }
+            return .ignored
         }
     }
 }

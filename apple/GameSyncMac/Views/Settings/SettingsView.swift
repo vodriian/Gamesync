@@ -22,13 +22,14 @@ struct SettingsView: View {
                 AppearanceSettingsTab(store: store)
             }
         }
-        .frame(width: 560, height: 420)
+        .frame(width: 560, height: 470)
     }
 }
 
 private struct GeneralSettingsTab: View {
     @Bindable var store: AppStore
     @State private var confirmResetSample = false
+    @State private var newDeviceName = ""
 
     var body: some View {
         Form {
@@ -36,6 +37,34 @@ private struct GeneralSettingsTab: View {
                 LabeledContent("Active Library", value: store.definitions.name)
                 LabeledContent("Games", value: "\(store.games.count)")
                 Toggle("Show Hidden games in sidebar", isOn: $store.showHiddenInSidebar)
+            }
+
+            Section("Devices") {
+                ForEach(store.definitions.devices) { device in
+                    HStack {
+                        Label(device.name, systemImage: device.symbolName)
+                        Spacer()
+                        Button {
+                            store.removeDevice(id: device.id)
+                        } label: {
+                            Image(systemName: "minus.circle")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Remove \(device.name)")
+                    }
+                }
+
+                HStack {
+                    TextField("Add device (e.g. ROG Ally, iPad)", text: $newDeviceName)
+                        .onSubmit {
+                            addNewDevice()
+                        }
+                    Button("Add") {
+                        addNewDevice()
+                    }
+                    .disabled(newDeviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
             }
 
             Section("Storage & Import") {
@@ -100,6 +129,11 @@ private struct GeneralSettingsTab: View {
         } message: {
             Text("This replaces the current SQLite library on this Mac. Export JSON first if you want a backup.")
         }
+    }
+
+    private func addNewDevice() {
+        store.addDevice(named: newDeviceName)
+        newDeviceName = ""
     }
 }
 

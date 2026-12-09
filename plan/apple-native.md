@@ -34,3 +34,7 @@ apple/
 | 4 | Steam Web API sync, cover cache, wishlist prices, ProtonDB, AI analysis, and macOS Steam launch | Live Steam sync and launch verified |
 | 5 | `CKSyncEngine` iCloud sync, conflict review UI, and iCloud Keychain secrets | Two-device iCloud sync and conflict review verified |
 | 6 | Native iOS / iPadOS client sharing `GameSyncCore` & storage (gyro cards, haptics, Live Activity, Share Extension, Widgets) | Verified on iOS Simulator and physical iPhone |
+
+## Ideas backlog
+
+See [ideas-backlog.md](ideas-backlog.md) for post-MVP explorations, including multi-device tracking (`Steam Deck`, `Switch 2`, `PS5`, `Mac`) and PlayStation / Nintendo service sync feasibility.

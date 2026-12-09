@@ -69,6 +69,7 @@ public enum DemoLibrary {
                 wishlist: wishlist
             )
 
+            let demoDevice = demoDevicesByID[raw.id]
             let personal = PersonalData(
                 statusID: statusID,
                 rating: raw.rating,
@@ -77,7 +78,9 @@ public enum DemoLibrary {
                 tags: raw.tags,
                 notes: "",
                 collectionIDs: collectionIDs,
-                boardOrder: index
+                boardOrder: index,
+                activeDeviceID: demoDevice?.active,
+                installedDeviceIDs: demoDevice?.installed ?? []
             )
 
             games.append(
@@ -174,7 +177,19 @@ public enum DemoLibrary {
     }
 
     private static let demoWishlistPrices: [Int: (price: String, discount: Int?)] = [
-        753640: ("$14.99", 40)
+        753640: ("$14.99", 40),
+        990080: ("$29.99", 50)
+    ]
+
+    private static let demoDevicesByID: [Int: (active: String?, installed: [String])] = [
+        1145360: ("steam-deck", ["steam-deck", "mac"]),
+        413150: ("switch-2", ["switch-2", "steam-deck"]),
+        2379780: ("steam-deck", ["steam-deck", "switch-2"]),
+        1091500: ("ps5", ["ps5"]),
+        367520: (nil, ["steam-deck", "switch-2"]),
+        646570: (nil, ["steam-deck", "mac"]),
+        1055540: (nil, ["switch-2"]),
+        1245620: (nil, ["ps5"])
     ]
 
     private static let demoProfiles: [Int: PlayNowProfile] = [

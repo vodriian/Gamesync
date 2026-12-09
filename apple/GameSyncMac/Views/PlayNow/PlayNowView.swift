@@ -5,10 +5,11 @@ struct PlayNowView: View {
     @Bindable var store: AppStore
 
     var body: some View {
-        let picks = store.playNowPicks
+        let selection = store.playNowSelection
+        let picks = selection.picks
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: 24) {
                 if let session = store.activeSession {
                     activeSessionBanner(session)
                 }
@@ -31,24 +32,12 @@ struct PlayNowView: View {
                     }
 
                     if picks.isEmpty {
-                        ContentUnavailableView {
-                            Label("No games fit those filters", systemImage: "slider.horizontal.3")
-                        } description: {
-                            Text("Try more time, turn off Brain dead, or clear the activity filter.")
-                        } actions: {
-                            Button("Reset Play now filters") {
-                                withAnimation(.snappy(duration: 0.2)) {
-                                    store.playNowRequest = PlayNowRequest()
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 36)
+                        explainedEmptyState(selection: selection)
                     } else {
                         HStack(alignment: .top, spacing: 24) {
                             ForEach(picks) { pick in
                                 PlayNowPickCard(pick: pick, store: store)
-                                    .frame(maxWidth: 265)
+                                    .frame(maxWidth: 268)
                             }
                             Spacer(minLength: 0)
                         }
@@ -68,29 +57,36 @@ struct PlayNowView: View {
 
     private func activeSessionBanner(_ session: ActivePlaySession) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            HStack(spacing: 14) {
-                Image(systemName: "hourglass")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 14) {
+                    Image(systemName: "hourglass")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Playing \(session.gameTitle)")
-                        .font(.headline)
-                    Text("Session elapsed: \(session.formattedElapsed(at: context.date))")
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Playing \(session.gameTitle)")
+                            .font(.headline)
+                        Text(session.targetSummary(at: context.date))
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Button("Open Details") {
+                        store.openGame(session.gameID)
+                    }
+
+                    Button("End Session") {
+                        store.stopSession()
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
 
-                Spacer()
-
-                Button("Open Details") {
-                    store.openedGameID = session.gameID
+                if let progress = session.progress(at: context.date) {
+                    ProgressView(value: progress, total: 1.0)
+                        .tint(progress >= 1.0 ? .green : Color.accentColor)
                 }
-
-                Button("End Session") {
-                    store.stopSession()
-                }
-                .buttonStyle(.borderedProminent)
             }
             .padding(16)
             .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -102,9 +98,9 @@ struct PlayNowView: View {
     }
 
     private var controlsCard: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top, spacing: 24) {
-                VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 20) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text("Time available")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
@@ -115,10 +111,10 @@ struct PlayNowView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(maxWidth: 340)
+                    .frame(maxWidth: 330)
                 }
 
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text("Energy")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
@@ -129,12 +125,25 @@ struct PlayNowView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(maxWidth: 220)
+                    .frame(maxWidth: 210)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Scope")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Picker("Scope", selection: $store.playNowRequest.scope) {
+                        ForEach(PlayNowScope.allCases) { scope in
+                            Text(scope.label).tag(scope)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 120)
                 }
 
                 Spacer()
 
-                VStack(alignment: .trailing, spacing: 8) {
+                VStack(alignment: .trailing, spacing: 6) {
                     Text("Autopilot")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
@@ -143,18 +152,52 @@ struct PlayNowView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 8) {
+            if !store.definitions.devices.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Device")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            filterPill(title: "Any device", symbol: "square.grid.2x2", isSelected: store.playNowRequest.deviceID == nil) {
+                                store.playNowRequest.deviceID = nil
+                            }
+                            ForEach(store.definitions.devices) { device in
+                                filterPill(
+                                    title: device.name,
+                                    symbol: device.symbolName,
+                                    isSelected: store.playNowRequest.deviceID == device.id
+                                ) {
+                                    store.playNowRequest.deviceID = (store.playNowRequest.deviceID == device.id) ? nil : device.id
+                                }
+                            }
+                            Divider().frame(height: 18)
+                            filterPill(
+                                title: "Favorites",
+                                symbol: "heart.fill",
+                                isSelected: store.playNowRequest.favoritesOnly
+                            ) {
+                                store.playNowRequest.favoritesOnly.toggle()
+                            }
+                        }
+                    }
+                    .scrollIndicators(.hidden)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Activity (optional)")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
 
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
-                        activityPill(title: "Anything", symbol: "sparkles", isSelected: store.playNowRequest.activity == nil) {
+                        filterPill(title: "Anything", symbol: "sparkles", isSelected: store.playNowRequest.activity == nil) {
                             store.playNowRequest.activity = nil
                         }
                         ForEach(PlayActivity.allCases) { activity in
-                            activityPill(
+                            filterPill(
                                 title: activity.label,
                                 symbol: activity.symbolName,
                                 isSelected: store.playNowRequest.activity == activity
@@ -175,7 +218,59 @@ struct PlayNowView: View {
         }
     }
 
-    private func activityPill(title: String, symbol: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+    private func explainedEmptyState(selection: PlayNowSelection) -> some View {
+        let reasons = selection.actionableRejections.prefix(3)
+        let explanation = reasons.isEmpty
+            ? "No eligible games match the current filters."
+            : reasons.map { "\($0.count) \($0.reason.label.lowercased())" }.joined(separator: " · ")
+
+        return ContentUnavailableView {
+            Label("No games fit right now", systemImage: "slider.horizontal.3")
+        } description: {
+            Text(explanation)
+        } actions: {
+            HStack(spacing: 10) {
+                if store.playNowRequest.timeBudget != .unlimited {
+                    Button("Remove time limit") {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            store.playNowRequest.timeBudget = .unlimited
+                        }
+                    }
+                }
+                if store.playNowRequest.brainDead {
+                    Button("Turn off Brain dead") {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            store.playNowRequest.brainDead = false
+                        }
+                    }
+                }
+                if store.playNowRequest.deviceID != nil {
+                    Button("Any device") {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            store.playNowRequest.deviceID = nil
+                        }
+                    }
+                }
+                if store.playNowRequest.activity != nil {
+                    Button("Any activity") {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            store.playNowRequest.activity = nil
+                        }
+                    }
+                }
+                Button("Reset All") {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        store.playNowRequest = PlayNowRequest()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 32)
+    }
+
+    private func filterPill(title: String, symbol: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button {
             withAnimation(.snappy(duration: 0.18)) {
                 action()
@@ -183,8 +278,8 @@ struct PlayNowView: View {
         } label: {
             Label(title, systemImage: symbol)
                 .font(.callout.weight(.medium))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5.5)
                 .foregroundStyle(isSelected ? Color.white : Color.primary)
                 .background(
                     isSelected ? Color.accentColor : Color.primary.opacity(0.06),
@@ -207,21 +302,29 @@ private struct PlayNowPickCard: View {
                 statusColor: store.statusColor(for: pick.game.personal.statusID),
                 reduceMotion: store.reduceMotionOverride,
                 onOpen: {
-                    store.openedGameID = pick.game.id
+                    store.openGame(pick.game.id)
                 }
             )
 
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
+                HStack(spacing: 6) {
                     Text(pick.sessionLabel)
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(Color.accentColor)
-                    Spacer()
-                    if pick.game.playNowProfile?.isRuleEstimate == true {
-                        Text("Estimated")
+
+                    if let deviceID = pick.game.personal.activeDeviceID,
+                       let device = store.definitions.device(for: deviceID) {
+                        Label(device.name, systemImage: device.symbolName)
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
+
+                    Spacer()
+
+                    Text(pick.source.label)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
                 }
 
                 Text(pick.reason)
@@ -235,14 +338,31 @@ private struct PlayNowPickCard: View {
                         store.startSession(for: pick.game)
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
 
                     Button("Not now") {
                         withAnimation(.snappy(duration: 0.22)) {
                             store.skipPlayNowGame(pick.game.id)
                         }
                     }
-                    .controlSize(.regular)
+
+                    Spacer()
+
+                    Menu {
+                        Button("Edit Play now profile…") {
+                            store.openGame(pick.game.id, tab: .playNow)
+                        }
+                        Divider()
+                        Button("Exclude from Play now", role: .destructive) {
+                            withAnimation(.snappy(duration: 0.22)) {
+                                store.setPlayNowExcluded(true, for: pick.game.id)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .foregroundStyle(.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .frame(width: 24)
                 }
                 .padding(.top, 2)
             }

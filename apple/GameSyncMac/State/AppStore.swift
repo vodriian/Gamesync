@@ -25,17 +25,54 @@ struct ToastItem: Identifiable, Equatable {
     }
 }
 
+enum GameDetailTab: String, CaseIterable, Identifiable {
+    case personal
+    case playNow
+    case bestOn
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .personal: "Personal"
+        case .playNow: "Play now"
+        case .bestOn: "Best on"
+        }
+    }
+}
+
 struct ActivePlaySession: Equatable {
     let gameID: UUID
     let gameTitle: String
     let startedAt: Date
     let targetMinutes: Int?
 
+    func elapsedSeconds(at now: Date) -> Int {
+        max(0, Int(now.timeIntervalSince(startedAt)))
+    }
+
     func formattedElapsed(at now: Date) -> String {
-        let elapsed = max(0, Int(now.timeIntervalSince(startedAt)))
+        let elapsed = elapsedSeconds(at: now)
         let minutes = elapsed / 60
         let seconds = elapsed % 60
         return "\(minutes):" + (seconds < 10 ? "0\(seconds)" : "\(seconds)")
+    }
+
+    func progress(at now: Date) -> Double? {
+        guard let targetMinutes, targetMinutes > 0 else { return nil }
+        return min(1.0, Double(elapsedSeconds(at: now)) / Double(targetMinutes * 60))
+    }
+
+    func targetSummary(at now: Date) -> String {
+        guard let targetMinutes else {
+            return "Open session · \(formattedElapsed(at: now)) elapsed"
+        }
+        let remaining = max(0, targetMinutes * 60 - elapsedSeconds(at: now))
+        let remMinutes = (remaining + 59) / 60
+        if remaining == 0 {
+            return "\(formattedElapsed(at: now)) elapsed · \(targetMinutes)m goal reached"
+        }
+        return "\(formattedElapsed(at: now)) elapsed · ~\(remMinutes)m left of \(targetMinutes)m"
     }
 }
 
@@ -75,6 +112,7 @@ final class AppStore {
     var destination: SidebarDestination = .scope(.all)
     var selectedGameIDs: Set<UUID> = []
     var openedGameID: UUID?
+    var openedDetailTab: GameDetailTab = .personal
 
     // Presentation & filtering
     var filter = LibraryFilter()
@@ -202,15 +240,25 @@ final class AppStore {
     }
 
     var smartGroups: [SmartGroup] {
-        LibraryQuery.smartGroups(from: games)
+        LibraryQuery.smartGroups(from: games, definitions: definitions)
     }
 
     var homeSummary: HomeSummary {
-        LibraryQuery.homeSummary(from: games)
+        LibraryQuery.homeSummary(from: games, definitions: definitions)
+    }
+
+    var playNowSelection: PlayNowSelection {
+        PlayNowSelector.select(from: games, definitions: definitions, request: playNowRequest, limit: 3)
     }
 
     var playNowPicks: [PlayNowPick] {
-        PlayNowSelector.pick(from: games, definitions: definitions, request: playNowRequest, limit: 3)
+        playNowSelection.picks
+    }
+
+    func openGame(_ gameID: UUID, tab: GameDetailTab = .personal) {
+        selectedGameIDs = [gameID]
+        openedDetailTab = tab
+        openedGameID = gameID
     }
 
     var openedGame: Game? {
@@ -340,6 +388,114 @@ final class AppStore {
             openedGameID = nil
         }
         pushToast(title: updated.personal.hidden ? "Game hidden" : "Game unhidden", detail: updated.title)
+    }
+
+    func setActiveDevice(_ deviceID: String?, for gameID: UUID) {
+        guard let current = game(id: gameID), current.personal.activeDeviceID != deviceID else { return }
+        let deviceName = deviceID.flatMap { definitions.device(for: $0)?.name }
+        guard let updated = mutateGame(id: gameID, actionName: "Change Active Device", mutation: { game in
+            game.personal.activeDeviceID = deviceID
+            if let deviceID, !game.personal.installedDeviceIDs.contains(deviceID) {
+                game.personal.installedDeviceIDs.append(deviceID)
+            }
+        }) else { return }
+
+        if let deviceName {
+            pushToast(title: "Playing on \(deviceName)", detail: updated.title)
+        } else {
+            pushToast(title: "Cleared active device", detail: updated.title)
+        }
+    }
+
+    func toggleInstalledDevice(_ deviceID: String, for gameID: UUID) {
+        mutateGame(id: gameID, actionName: "Update Ready Devices") { game in
+            if let idx = game.personal.installedDeviceIDs.firstIndex(of: deviceID) {
+                game.personal.installedDeviceIDs.remove(at: idx)
+                if game.personal.activeDeviceID == deviceID {
+                    game.personal.activeDeviceID = nil
+                }
+            } else {
+                game.personal.installedDeviceIDs.append(deviceID)
+            }
+        }
+    }
+
+    func setSetupPreference(_ preference: SetupPreference?, for gameID: UUID) {
+        guard let current = game(id: gameID), current.personal.setupPreference != preference else { return }
+        mutateGame(id: gameID, actionName: "Change Best On Preference") { game in
+            game.personal.setupPreference = preference
+        }
+    }
+
+    func setPlayNowOverride(_ profile: PlayNowProfile?, for gameID: UUID) {
+        mutateGame(id: gameID, actionName: profile == nil ? "Reset Play Now Profile" : "Edit Play Now Profile") { game in
+            game.personal.playNowOverride = profile
+        }
+    }
+
+    func setPlayNowExcluded(_ excluded: Bool, for gameID: UUID) {
+        guard let current = game(id: gameID), current.personal.playNowExcluded != excluded else { return }
+        guard let updated = mutateGame(id: gameID, actionName: excluded ? "Exclude from Play Now" : "Include in Play Now", mutation: { game in
+            game.personal.playNowExcluded = excluded
+        }) else { return }
+        pushToast(
+            title: excluded ? "Hidden from Play now" : "Restored to Play now",
+            detail: updated.title
+        )
+    }
+
+    func addDevice(named rawName: String, symbolName: String = "gamecontroller") {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        let slug = name.lowercased()
+            .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let id = slug.isEmpty ? UUID().uuidString.lowercased() : slug
+        guard !definitions.devices.contains(where: { $0.id == id }) else { return }
+
+        let previous = definitions
+        definitions.devices.append(GamingDevice(id: id, name: name, symbolName: symbolName))
+        persistDefinitions()
+        registerDefinitionsUndo(previous: previous, actionName: "Add Device")
+        pushToast(title: "Device added", detail: name)
+    }
+
+    func removeDevice(id: String) {
+        guard let idx = definitions.devices.firstIndex(where: { $0.id == id }) else { return }
+        let removed = definitions.devices[idx]
+        let previous = definitions
+        definitions.devices.remove(at: idx)
+        if playNowRequest.deviceID == id {
+            playNowRequest.deviceID = nil
+        }
+        if filter.deviceID == id {
+            filter.deviceID = nil
+        }
+        persistDefinitions()
+        registerDefinitionsUndo(previous: previous, actionName: "Remove Device")
+        pushToast(title: "Device removed", detail: removed.name)
+    }
+
+    func deviceName(for id: String?) -> String? {
+        guard let id else { return nil }
+        return definitions.device(for: id)?.name
+    }
+
+    func stepSelection(by delta: Int) {
+        let visible = displayedGames
+        guard !visible.isEmpty else { return }
+        if let currentID = selectedGameIDs.first,
+           let idx = visible.firstIndex(where: { $0.id == currentID }) {
+            let next = max(0, min(visible.count - 1, idx + delta))
+            selectedGameIDs = [visible[next].id]
+        } else {
+            selectedGameIDs = [visible[0].id]
+        }
+    }
+
+    func openSelectedGame() {
+        guard let id = selectedGameIDs.first else { return }
+        openGame(id)
     }
 
     func addManualGame(

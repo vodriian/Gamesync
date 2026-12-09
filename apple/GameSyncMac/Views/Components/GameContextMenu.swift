@@ -8,10 +8,16 @@ struct GameContextMenuItems: View {
 
     var body: some View {
         Button("Open Details") {
-            store.openedGameID = game.id
+            store.openGame(game.id)
         }
 
         if !game.isWishlisted {
+            Button("Edit Play now Profile…") {
+                store.openGame(game.id, tab: .playNow)
+            }
+
+            Divider()
+
             Button(game.personal.favorite ? "Remove from Favorites" : "Add to Favorites") {
                 store.toggleFavorite(for: game.id)
             }
@@ -25,6 +31,32 @@ struct GameContextMenuItems: View {
                             Label(status.name, systemImage: "checkmark")
                         } else {
                             Text(status.name)
+                        }
+                    }
+                }
+            }
+
+            if !store.definitions.devices.isEmpty {
+                Menu("Playing on") {
+                    Button {
+                        store.setActiveDevice(nil, for: game.id)
+                    } label: {
+                        if game.personal.activeDeviceID == nil {
+                            Label("None", systemImage: "checkmark")
+                        } else {
+                            Text("None")
+                        }
+                    }
+                    Divider()
+                    ForEach(store.definitions.devices) { device in
+                        Button {
+                            store.setActiveDevice(device.id, for: game.id)
+                        } label: {
+                            if game.personal.activeDeviceID == device.id {
+                                Label(device.name, systemImage: "checkmark")
+                            } else {
+                                Label(device.name, systemImage: device.symbolName)
+                            }
                         }
                     }
                 }

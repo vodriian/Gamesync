@@ -57,6 +57,9 @@ public enum LibraryQuery {
             if let collectionID = filter.collectionID, !game.personal.collectionIDs.contains(collectionID) {
                 return false
             }
+            if let deviceID = filter.deviceID, !game.associatedDeviceIDs.contains(deviceID) {
+                return false
+            }
             if filter.favoritesOnly && !game.personal.favorite {
                 return false
             }
@@ -149,14 +152,47 @@ public enum LibraryQuery {
                 result.append(GameSection(id: "collection:none", title: "No collection", games: unassigned))
             }
             return result
+
+        case .device:
+            var result: [GameSection] = []
+            for device in definitions.devices {
+                let matching = games.filter { $0.associatedDeviceIDs.contains(device.id) }
+                if !matching.isEmpty {
+                    result.append(GameSection(id: "device:\(device.id)", title: device.name, games: matching))
+                }
+            }
+            let unassigned = games.filter { $0.associatedDeviceIDs.isEmpty }
+            if !unassigned.isEmpty {
+                result.append(GameSection(id: "device:none", title: "No device assigned", games: unassigned))
+            }
+            return result
         }
     }
 
-    public static func smartGroups(from games: [Game]) -> [SmartGroup] {
+    public static func smartGroups(
+        from games: [Game],
+        definitions: LibraryDefinitions = LibraryDefinitions()
+    ) -> [SmartGroup] {
         let visibleOwned = games.filter { contains($0, in: .all) }
 
         return SmartKind.allCases.map { kind in
             switch kind {
+            case .device:
+                let items = definitions.devices.compactMap { device -> SmartGroupItem? in
+                    let rule = SmartRule.device(id: device.id, name: device.name)
+                    let total = visibleOwned.reduce(into: 0) { if rule.matches($1) { $0 += 1 } }
+                    return total > 0 ? SmartGroupItem(rule: rule, count: total) : nil
+                }
+                return SmartGroup(kind: kind, items: items)
+
+            case .bestOn:
+                let items = BestOnTarget.allCases.compactMap { target -> SmartGroupItem? in
+                    let rule = SmartRule.bestOn(target)
+                    let total = visibleOwned.reduce(into: 0) { if rule.matches($1) { $0 += 1 } }
+                    return total > 0 ? SmartGroupItem(rule: rule, count: total) : nil
+                }
+                return SmartGroup(kind: kind, items: items)
+
             case .rating:
                 let items = RatingBand.allCases.compactMap { band -> SmartGroupItem? in
                     let rule = SmartRule.rating(band)
@@ -211,7 +247,10 @@ public enum LibraryQuery {
         }
     }
 
-    public static func homeSummary(from games: [Game]) -> HomeSummary {
+    public static func homeSummary(
+        from games: [Game],
+        definitions: LibraryDefinitions = LibraryDefinitions()
+    ) -> HomeSummary {
         let owned = games.filter { contains($0, in: .all) }
         let wishlist = games.filter { contains($0, in: .wishlist) }
         let playing = owned
@@ -223,6 +262,11 @@ public enum LibraryQuery {
             .filter { $0.personal.favorite }
             .sorted { ($0.personal.rating ?? 0) > ($1.personal.rating ?? 0) }
 
+        let playingByDevice: [DevicePlayingGroup] = definitions.devices.compactMap { device in
+            let matching = playing.filter { $0.personal.activeDeviceID == device.id }
+            return matching.isEmpty ? nil : DevicePlayingGroup(device: device, games: matching)
+        }
+
         return HomeSummary(
             totalOwned: owned.count,
             playingCount: playing.count,
@@ -230,6 +274,7 @@ public enum LibraryQuery {
             wishlistCount: wishlist.count,
             totalHours: totalMinutes / 60,
             continuePlaying: Array(playing.prefix(6)),
+            playingByDevice: playingByDevice,
             favorites: Array(favorites.prefix(8))
         )
     }

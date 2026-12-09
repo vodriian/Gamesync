@@ -25,6 +25,26 @@ public struct StatusDefinition: Identifiable, Hashable, Codable, Sendable {
     ]
 }
 
+/// A physical device where the user plays games (kept separate from store services).
+public struct GamingDevice: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public var name: String
+    public var symbolName: String
+
+    public init(id: String, name: String, symbolName: String) {
+        self.id = id
+        self.name = name
+        self.symbolName = symbolName
+    }
+
+    public static let defaults: [GamingDevice] = [
+        GamingDevice(id: "steam-deck", name: "Steam Deck", symbolName: "gamecontroller"),
+        GamingDevice(id: "switch-2", name: "Switch 2", symbolName: "dpad"),
+        GamingDevice(id: "ps5", name: "PS5", symbolName: "tv"),
+        GamingDevice(id: "mac", name: "Mac", symbolName: "desktopcomputer")
+    ]
+}
+
 /// A named manual collection of games.
 public struct GameCollection: Identifiable, Hashable, Codable, Sendable {
     public let id: UUID
@@ -68,7 +88,7 @@ public struct WishlistEntry: Hashable, Codable, Sendable {
     }
 }
 
-public enum PlayEffort: String, CaseIterable, Hashable, Codable, Sendable {
+public enum PlayEffort: String, CaseIterable, Comparable, Hashable, Codable, Sendable {
     case low
     case medium
     case high
@@ -78,6 +98,32 @@ public enum PlayEffort: String, CaseIterable, Hashable, Codable, Sendable {
         case .low: "Low"
         case .medium: "Medium"
         case .high: "High"
+        }
+    }
+
+    private var rank: Int {
+        switch self {
+        case .low: 0
+        case .medium: 1
+        case .high: 2
+        }
+    }
+
+    public static func < (lhs: PlayEffort, rhs: PlayEffort) -> Bool {
+        lhs.rank < rhs.rank
+    }
+}
+
+public enum PlayStopping: String, CaseIterable, Hashable, Codable, Sendable {
+    case flexible
+    case checkpoint
+    case longStretch
+
+    public var label: String {
+        switch self {
+        case .flexible: "Stop anytime"
+        case .checkpoint: "Checkpoints"
+        case .longStretch: "Committed runs"
         }
     }
 }
@@ -121,12 +167,27 @@ public enum PlayActivity: String, CaseIterable, Identifiable, Hashable, Codable,
     }
 }
 
+public enum ProfileSource: String, Hashable, Codable, Sendable {
+    case manual
+    case ruleEstimate
+    case ai
+
+    public var label: String {
+        switch self {
+        case .manual: "Manual"
+        case .ruleEstimate: "Estimated"
+        case .ai: "AI"
+        }
+    }
+}
+
 /// Practical session profile used by Play now. Distinct from completion length.
 public struct PlayNowProfile: Hashable, Codable, Sendable {
     public var mechanicalEffort: PlayEffort
     public var cognitiveEffort: PlayEffort
     public var narrativeEffort: PlayEffort
     public var onboardingEffort: PlayEffort
+    public var stopping: PlayStopping
     public var minSessionMinutes: Int
     public var idealSessionMinutes: Int
     public var setupMinutes: Int
@@ -134,20 +195,22 @@ public struct PlayNowProfile: Hashable, Codable, Sendable {
     public var isRuleEstimate: Bool
 
     public init(
-        mechanicalEffort: PlayEffort,
-        cognitiveEffort: PlayEffort,
-        narrativeEffort: PlayEffort,
-        onboardingEffort: PlayEffort,
-        minSessionMinutes: Int,
-        idealSessionMinutes: Int,
-        setupMinutes: Int,
-        activities: [PlayActivity],
+        mechanicalEffort: PlayEffort = .medium,
+        cognitiveEffort: PlayEffort = .medium,
+        narrativeEffort: PlayEffort = .low,
+        onboardingEffort: PlayEffort = .low,
+        stopping: PlayStopping = .flexible,
+        minSessionMinutes: Int = 20,
+        idealSessionMinutes: Int = 40,
+        setupMinutes: Int = 2,
+        activities: [PlayActivity] = [],
         isRuleEstimate: Bool = false
     ) {
         self.mechanicalEffort = mechanicalEffort
         self.cognitiveEffort = cognitiveEffort
         self.narrativeEffort = narrativeEffort
         self.onboardingEffort = onboardingEffort
+        self.stopping = stopping
         self.minSessionMinutes = minSessionMinutes
         self.idealSessionMinutes = idealSessionMinutes
         self.setupMinutes = setupMinutes
@@ -155,8 +218,78 @@ public struct PlayNowProfile: Hashable, Codable, Sendable {
         self.isRuleEstimate = isRuleEstimate
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mechanicalEffort = try c.decodeIfPresent(PlayEffort.self, forKey: .mechanicalEffort) ?? .medium
+        cognitiveEffort = try c.decodeIfPresent(PlayEffort.self, forKey: .cognitiveEffort) ?? .medium
+        narrativeEffort = try c.decodeIfPresent(PlayEffort.self, forKey: .narrativeEffort) ?? .low
+        onboardingEffort = try c.decodeIfPresent(PlayEffort.self, forKey: .onboardingEffort) ?? .low
+        stopping = try c.decodeIfPresent(PlayStopping.self, forKey: .stopping) ?? .flexible
+        minSessionMinutes = try c.decodeIfPresent(Int.self, forKey: .minSessionMinutes) ?? 20
+        idealSessionMinutes = try c.decodeIfPresent(Int.self, forKey: .idealSessionMinutes) ?? 40
+        setupMinutes = try c.decodeIfPresent(Int.self, forKey: .setupMinutes) ?? 2
+        activities = try c.decodeIfPresent([PlayActivity].self, forKey: .activities) ?? []
+        isRuleEstimate = try c.decodeIfPresent(Bool.self, forKey: .isRuleEstimate) ?? false
+    }
+
     public var isBrainDeadFriendly: Bool {
-        cognitiveEffort == .low && narrativeEffort == .low && onboardingEffort == .low
+        cognitiveEffort == .low
+            && narrativeEffort == .low
+            && onboardingEffort == .low
+            && stopping == .flexible
+            && setupMinutes <= 3
+    }
+}
+
+public enum BestOnTarget: String, CaseIterable, Identifiable, Hashable, Codable, Sendable {
+    case steamDeck
+    case pc
+    case both
+    case needsReview
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .steamDeck: "Steam Deck"
+        case .pc: "PC"
+        case .both: "Both"
+        case .needsReview: "Needs review"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .steamDeck: "gamecontroller"
+        case .pc: "desktopcomputer"
+        case .both: "checkmark.seal"
+        case .needsReview: "exclamationmark.triangle"
+        }
+    }
+}
+
+/// Personal setup preference kept distinct from compatibility evidence.
+public enum SetupPreference: String, CaseIterable, Identifiable, Hashable, Codable, Sendable {
+    case steamDeck
+    case pc
+    case both
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .steamDeck: "Steam Deck"
+        case .pc: "PC"
+        case .both: "Both"
+        }
+    }
+
+    public var bestOnTarget: BestOnTarget {
+        switch self {
+        case .steamDeck: .steamDeck
+        case .pc: .pc
+        case .both: .both
+        }
     }
 }
 
@@ -170,6 +303,11 @@ public struct SetupFit: Hashable, Codable, Sendable {
         self.reason = reason
         self.blocker = blocker
     }
+
+    public var isSuitable: Bool {
+        guard blocker == nil, let score else { return false }
+        return (50...100).contains(score)
+    }
 }
 
 public struct BestOnAssessment: Hashable, Codable, Sendable {
@@ -181,6 +319,39 @@ public struct BestOnAssessment: Hashable, Codable, Sendable {
         self.confidence = confidence
         self.steamDeck = steamDeck
         self.pc = pc
+    }
+
+    /// Resolves automatic recommendation from Steam Deck and PC evidence.
+    /// Blockers override scores; a 15-point lead chooses one setup over Both.
+    public var recommendation: BestOnTarget {
+        switch (steamDeck.blocker != nil, pc.blocker != nil) {
+        case (true, true):
+            return .needsReview
+        case (true, false):
+            return pc.isSuitable ? .pc : .needsReview
+        case (false, true):
+            return steamDeck.isSuitable ? .steamDeck : .needsReview
+        case (false, false):
+            break
+        }
+
+        guard let deckScore = steamDeck.score, let pcScore = pc.score,
+              (0...100).contains(deckScore), (0...100).contains(pcScore) else {
+            return .needsReview
+        }
+
+        switch (steamDeck.isSuitable, pc.isSuitable) {
+        case (false, false):
+            return .needsReview
+        case (true, false):
+            return .steamDeck
+        case (false, true):
+            return .pc
+        case (true, true):
+            if deckScore - pcScore >= 15 { return .steamDeck }
+            if pcScore - deckScore >= 15 { return .pc }
+            return .both
+        }
     }
 }
 
@@ -195,6 +366,16 @@ public struct PersonalData: Hashable, Codable, Sendable {
     public var notes: String
     public var collectionIDs: [UUID]
     public var boardOrder: Int
+    /// Device where the user is currently playing this game (e.g. "steam-deck", "switch-2", "ps5").
+    public var activeDeviceID: String?
+    /// Devices where this game is installed/ready to play.
+    public var installedDeviceIDs: [String]
+    /// Personal Best on override; nil uses automatic evidence.
+    public var setupPreference: SetupPreference?
+    /// Personal Play now overrides; never replaced by rule estimates or AI analysis.
+    public var playNowOverride: PlayNowProfile?
+    /// Explicitly excluded from Play now suggestions (recoverable).
+    public var playNowExcluded: Bool
 
     public init(
         statusID: String = "backlog",
@@ -204,7 +385,12 @@ public struct PersonalData: Hashable, Codable, Sendable {
         tags: [String] = [],
         notes: String = "",
         collectionIDs: [UUID] = [],
-        boardOrder: Int = 0
+        boardOrder: Int = 0,
+        activeDeviceID: String? = nil,
+        installedDeviceIDs: [String] = [],
+        setupPreference: SetupPreference? = nil,
+        playNowOverride: PlayNowProfile? = nil,
+        playNowExcluded: Bool = false
     ) {
         self.statusID = statusID
         self.rating = rating
@@ -214,6 +400,28 @@ public struct PersonalData: Hashable, Codable, Sendable {
         self.notes = notes
         self.collectionIDs = collectionIDs
         self.boardOrder = boardOrder
+        self.activeDeviceID = activeDeviceID
+        self.installedDeviceIDs = installedDeviceIDs
+        self.setupPreference = setupPreference
+        self.playNowOverride = playNowOverride
+        self.playNowExcluded = playNowExcluded
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        statusID = try c.decodeIfPresent(String.self, forKey: .statusID) ?? "backlog"
+        rating = try c.decodeIfPresent(Int.self, forKey: .rating)
+        favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        collectionIDs = try c.decodeIfPresent([UUID].self, forKey: .collectionIDs) ?? []
+        boardOrder = try c.decodeIfPresent(Int.self, forKey: .boardOrder) ?? 0
+        activeDeviceID = try c.decodeIfPresent(String.self, forKey: .activeDeviceID)
+        installedDeviceIDs = try c.decodeIfPresent([String].self, forKey: .installedDeviceIDs) ?? []
+        setupPreference = try c.decodeIfPresent(SetupPreference.self, forKey: .setupPreference)
+        playNowOverride = try c.decodeIfPresent(PlayNowProfile.self, forKey: .playNowOverride)
+        playNowExcluded = try c.decodeIfPresent(Bool.self, forKey: .playNowExcluded) ?? false
     }
 }
 
@@ -251,7 +459,7 @@ public struct Game: Identifiable, Hashable, Codable, Sendable {
     public let id: UUID
     public var title: String
     public var summary: String
-    /// Relative cover resource path (e.g. "covers/1145360.jpg") or local cached filename.
+    /// Relative cover resource path (e.g. "covers/1145360.jpg") or local cached filename ("local:<name>").
     public var coverResource: String?
     public var personal: PersonalData
     public var steam: SteamMetadata?
@@ -308,6 +516,23 @@ public struct Game: Identifiable, Hashable, Codable, Sendable {
         let stars = Double(rating) / 2.0
         return stars.formatted(.number.precision(.fractionLength(rating.isMultiple(of: 2) ? 0 : 1))) + " / 5"
     }
+
+    /// Personal override takes precedence over automatic evidence.
+    public var effectiveBestOn: BestOnTarget? {
+        if let preference = personal.setupPreference {
+            return preference.bestOnTarget
+        }
+        return bestOn?.recommendation
+    }
+
+    /// Devices associated with this game (active device plus any installed devices).
+    public var associatedDeviceIDs: Set<String> {
+        var set = Set(personal.installedDeviceIDs)
+        if let active = personal.activeDeviceID {
+            set.insert(active)
+        }
+        return set
+    }
 }
 
 /// Library-level definitions synced across devices.
@@ -316,17 +541,29 @@ public struct LibraryDefinitions: Hashable, Codable, Sendable {
     public var defaultStatusID: String
     public var statuses: [StatusDefinition]
     public var collections: [GameCollection]
+    public var devices: [GamingDevice]
 
     public init(
         name: String = "My Library",
         defaultStatusID: String = "backlog",
         statuses: [StatusDefinition] = StatusDefinition.defaults,
-        collections: [GameCollection] = []
+        collections: [GameCollection] = [],
+        devices: [GamingDevice] = GamingDevice.defaults
     ) {
         self.name = name
         self.defaultStatusID = defaultStatusID
         self.statuses = statuses
         self.collections = collections
+        self.devices = devices
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "My Library"
+        defaultStatusID = try c.decodeIfPresent(String.self, forKey: .defaultStatusID) ?? "backlog"
+        statuses = try c.decodeIfPresent([StatusDefinition].self, forKey: .statuses) ?? StatusDefinition.defaults
+        collections = try c.decodeIfPresent([GameCollection].self, forKey: .collections) ?? []
+        devices = try c.decodeIfPresent([GamingDevice].self, forKey: .devices) ?? GamingDevice.defaults
     }
 
     public func status(for id: String) -> StatusDefinition? {
@@ -335,5 +572,9 @@ public struct LibraryDefinitions: Hashable, Codable, Sendable {
 
     public func collection(for id: UUID) -> GameCollection? {
         collections.first { $0.id == id }
+    }
+
+    public func device(for id: String) -> GamingDevice? {
+        devices.first { $0.id == id }
     }
 }

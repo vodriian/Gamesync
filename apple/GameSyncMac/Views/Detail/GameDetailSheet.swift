@@ -2,11 +2,11 @@ import GameSyncCore
 import SwiftUI
 
 /// Focused two-page game detail sheet ("open book"):
-/// Left page holds the physical cover, playtime, and Best on summary.
-/// Right page separates personal edits from Steam metadata.
+/// Left page holds the physical cover, active device, playtime, and Best on badge.
+/// Right page switches cleanly between Personal edits, Play now profile, and Best on evidence.
 struct GameDetailSheet: View {
     let gameID: UUID
-    let store: AppStore
+    @Bindable var store: AppStore
 
     @Environment(\.dismiss) private var dismiss
     @State private var newTagText = ""
@@ -20,7 +20,7 @@ struct GameDetailSheet: View {
 
                 HStack(alignment: .top, spacing: 0) {
                     leftPage(for: game)
-                        .frame(width: 310)
+                        .frame(width: 300)
 
                     Divider()
 
@@ -28,7 +28,7 @@ struct GameDetailSheet: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .frame(width: 860, height: 600)
+            .frame(width: 880, height: 630)
             .background(Color(nsColor: .windowBackgroundColor))
         } else {
             EmptyView()
@@ -48,11 +48,28 @@ struct GameDetailSheet: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 2)
                     .background(Color.primary.opacity(0.06), in: Capsule())
+            } else if let deviceID = game.personal.activeDeviceID,
+                      let device = store.definitions.device(for: deviceID) {
+                Label(device.name, systemImage: device.symbolName)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
             }
 
             Spacer()
 
             if !game.isWishlisted {
+                Picker("Section", selection: $store.openedDetailTab) {
+                    ForEach(GameDetailTab.allCases) { tab in
+                        Text(tab.label).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 248)
+
                 Button {
                     store.toggleFavorite(for: game.id)
                 } label: {
@@ -69,12 +86,12 @@ struct GameDetailSheet: View {
             .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 13)
+        .padding(.vertical, 12)
     }
 
     private func leftPage(for game: Game) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
                 GameCoverArtwork(
                     title: game.title,
                     coverResource: game.coverResource,
@@ -101,7 +118,7 @@ struct GameDetailSheet: View {
                         }
 
                         if steam.platformPlaytime.totalMinutes > 0 {
-                            HStack(spacing: 10) {
+                            HStack(spacing: 6) {
                                 platformBadge("Mac", minutes: steam.platformPlaytime.mac)
                                 platformBadge("Deck", minutes: steam.platformPlaytime.deck)
                                 platformBadge("Win", minutes: steam.platformPlaytime.windows)
@@ -114,33 +131,55 @@ struct GameDetailSheet: View {
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
 
-                if let bestOn = game.bestOn {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Best on")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-
-                        fitRow(label: "Steam Deck", fit: bestOn.steamDeck)
-                        fitRow(label: "Desktop", fit: bestOn.pc)
+                if let effective = game.effectiveBestOn {
+                    Button {
+                        store.openedDetailTab = .bestOn
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: effective.symbolName)
+                                .foregroundStyle(bestOnColor(effective))
+                                .font(.system(size: 16))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Best on \(effective.label)")
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text(game.personal.setupPreference == nil ? "From setup evidence" : "Personal choice")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(12)
+                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(22)
+            .padding(20)
         }
     }
 
+    @ViewBuilder
     private func rightPage(for game: Game) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                if !game.isWishlisted {
-                    personalSection(for: game)
-                    Divider()
+                if game.isWishlisted {
+                    storeSection(for: game)
+                } else {
+                    switch store.openedDetailTab {
+                    case .personal:
+                        personalSection(for: game)
+                        Divider()
+                        storeSection(for: game)
+                    case .playNow:
+                        PlayNowProfileEditorSection(game: game, store: store)
+                    case .bestOn:
+                        BestOnDetailSection(game: game, store: store)
+                    }
                 }
-
-                storeSection(for: game)
             }
             .padding(24)
         }
@@ -148,11 +187,6 @@ struct GameDetailSheet: View {
 
     private func personalSection(for game: Game) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Personal")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
-
             HStack(spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Status")
@@ -170,14 +204,36 @@ struct GameDetailSheet: View {
                         }
                     }
                     .labelsHidden()
-                    .frame(width: 160)
+                    .frame(width: 156)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Playing on")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Picker(
+                        "Playing on",
+                        selection: Binding(
+                            get: { game.personal.activeDeviceID },
+                            set: { store.setActiveDevice($0, for: game.id) }
+                        )
+                    ) {
+                        Text("None").tag(String?.none)
+                        Divider()
+                        ForEach(store.definitions.devices) { device in
+                            Label(device.name, systemImage: device.symbolName)
+                                .tag(Optional(device.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 156)
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Rating")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         ForEach(1...5, id: \.self) { star in
                             Button {
                                 let target = star * 2
@@ -189,10 +245,33 @@ struct GameDetailSheet: View {
                             }
                             .buttonStyle(.plain)
                         }
-                        Text(game.ratingLabel)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .padding(.leading, 4)
+                    }
+                }
+            }
+
+            if !store.definitions.devices.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Ready on devices")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        ForEach(store.definitions.devices) { device in
+                            let installed = game.associatedDeviceIDs.contains(device.id)
+                            Button {
+                                store.toggleInstalledDevice(device.id, for: game.id)
+                            } label: {
+                                Label(device.name, systemImage: device.symbolName)
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .foregroundStyle(installed ? Color.white : Color.primary)
+                                    .background(
+                                        installed ? Color.accentColor : Color.primary.opacity(0.07),
+                                        in: Capsule()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
             }
@@ -202,23 +281,28 @@ struct GameDetailSheet: View {
                     Text("Collections")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    FlowChipRow(items: store.definitions.collections) { collection in
-                        let included = game.personal.collectionIDs.contains(collection.id)
-                        Button {
-                            store.toggleCollection(collection.id, for: game.id)
-                        } label: {
-                            Label(collection.name, systemImage: included ? "checkmark" : "folder")
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .foregroundStyle(included ? Color.white : Color.primary)
-                                .background(
-                                    included ? Color.accentColor : Color.primary.opacity(0.07),
-                                    in: Capsule()
-                                )
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 6) {
+                            ForEach(store.definitions.collections) { collection in
+                                let included = game.personal.collectionIDs.contains(collection.id)
+                                Button {
+                                    store.toggleCollection(collection.id, for: game.id)
+                                } label: {
+                                    Label(collection.name, systemImage: included ? "checkmark" : "folder")
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .foregroundStyle(included ? Color.white : Color.primary)
+                                        .background(
+                                            included ? Color.accentColor : Color.primary.opacity(0.07),
+                                            in: Capsule()
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                        .buttonStyle(.plain)
                     }
+                    .scrollIndicators(.hidden)
                 }
             }
 
@@ -248,7 +332,7 @@ struct GameDetailSheet: View {
                     TextField("Add tag…", text: $newTagText)
                         .textFieldStyle(.plain)
                         .font(.caption)
-                        .frame(width: 90)
+                        .frame(width: 96)
                         .onSubmit {
                             store.addTag(newTagText, to: game.id)
                             newTagText = ""
@@ -270,7 +354,7 @@ struct GameDetailSheet: View {
                 .font(.body)
                 .scrollContentBackground(.hidden)
                 .padding(10)
-                .frame(minHeight: 110)
+                .frame(minHeight: 105)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -287,7 +371,7 @@ struct GameDetailSheet: View {
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
 
-            Text(game.summary)
+            Text(game.summary.isEmpty ? "No description saved." : game.summary)
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -320,42 +404,319 @@ struct GameDetailSheet: View {
         }
     }
 
-    private func fitRow(label: String, fit: SetupFit) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(label)
-                    .font(.caption.weight(.medium))
-                Spacer()
-                if let score = fit.score {
-                    Text("\(score)%")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(score >= 75 ? .green : .orange)
-                } else {
-                    Text("Blocked")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.red)
-                }
-            }
-            Text(fit.blocker ?? fit.reason)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+    private func bestOnColor(_ target: BestOnTarget) -> Color {
+        switch target {
+        case .steamDeck: .blue
+        case .pc: .purple
+        case .both: .green
+        case .needsReview: .orange
         }
     }
 }
 
-private struct FlowChipRow<Item: Identifiable, Content: View>: View {
-    let items: [Item]
-    @ViewBuilder let content: (Item) -> Content
+/// Editable personal Play now overrides; never overwritten by estimates or AI analysis.
+private struct PlayNowProfileEditorSection: View {
+    let game: Game
+    let store: AppStore
+
+    private var resolved: (profile: PlayNowProfile, source: ProfileSource) {
+        PlayNowSelector.resolvedProfile(for: game)
+    }
+
+    private var hasOverride: Bool {
+        game.personal.playNowOverride != nil
+    }
 
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 6) {
-                ForEach(items) { item in
-                    content(item)
+        let profile = resolved.profile
+
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Session profile")
+                        .font(.headline)
+                    Text(hasOverride ? "Using your manual overrides" : "Using \(resolved.source.label.lowercased()) values")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if hasOverride {
+                    Button("Reset to Estimate") {
+                        store.setPlayNowOverride(nil, for: game.id)
+                    }
+                    .controlSize(.small)
                 }
             }
+
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
+                effortRow("Mechanical effort", value: profile.mechanicalEffort) { newValue in
+                    updateProfile { $0.mechanicalEffort = newValue }
+                }
+                effortRow("Cognitive effort", value: profile.cognitiveEffort) { newValue in
+                    updateProfile { $0.cognitiveEffort = newValue }
+                }
+                effortRow("Narrative load", value: profile.narrativeEffort) { newValue in
+                    updateProfile { $0.narrativeEffort = newValue }
+                }
+                effortRow("Onboarding friction", value: profile.onboardingEffort) { newValue in
+                    updateProfile { $0.onboardingEffort = newValue }
+                }
+            }
+
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Stopping flexibility")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Picker(
+                        "Stopping",
+                        selection: Binding(
+                            get: { profile.stopping },
+                            set: { newValue in updateProfile { $0.stopping = newValue } }
+                        )
+                    ) {
+                        ForEach(PlayStopping.allCases, id: \.self) { stopping in
+                            Text(stopping.label).tag(stopping)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+
+                Spacer()
+
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text("Brain dead ready")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Label(
+                        profile.isBrainDeadFriendly ? "Yes" : "No",
+                        systemImage: profile.isBrainDeadFriendly ? "checkmark.circle.fill" : "minus.circle"
+                    )
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(profile.isBrainDeadFriendly ? .green : .secondary)
+                }
+            }
+
+            HStack(spacing: 20) {
+                minuteStepper("Min session", value: profile.minSessionMinutes, range: 5...120, step: 5) { newValue in
+                    updateProfile {
+                        $0.minSessionMinutes = newValue
+                        if $0.idealSessionMinutes < newValue { $0.idealSessionMinutes = newValue }
+                    }
+                }
+                minuteStepper("Ideal session", value: profile.idealSessionMinutes, range: 10...180, step: 5) { newValue in
+                    updateProfile {
+                        $0.idealSessionMinutes = newValue
+                        if $0.minSessionMinutes > newValue { $0.minSessionMinutes = newValue }
+                    }
+                }
+                minuteStepper("Setup time", value: profile.setupMinutes, range: 0...15, step: 1) { newValue in
+                    updateProfile { $0.setupMinutes = newValue }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Activities")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], alignment: .leading, spacing: 8) {
+                    ForEach(PlayActivity.allCases) { activity in
+                        let selected = profile.activities.contains(activity)
+                        Button {
+                            updateProfile { p in
+                                if let idx = p.activities.firstIndex(of: activity) {
+                                    p.activities.remove(at: idx)
+                                } else {
+                                    p.activities.append(activity)
+                                }
+                            }
+                        } label: {
+                            Label(activity.label, systemImage: activity.symbolName)
+                                .font(.caption.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .foregroundStyle(selected ? Color.white : Color.primary)
+                                .background(
+                                    selected ? Color.accentColor : Color.primary.opacity(0.06),
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Divider()
+
+            Toggle(
+                "Exclude this game from Play now suggestions",
+                isOn: Binding(
+                    get: { game.personal.playNowExcluded },
+                    set: { store.setPlayNowExcluded($0, for: game.id) }
+                )
+            )
         }
-        .scrollIndicators(.hidden)
+    }
+
+    private func updateProfile(_ mutation: (inout PlayNowProfile) -> Void) {
+        var next = resolved.profile
+        next.isRuleEstimate = false
+        mutation(&next)
+        store.setPlayNowOverride(next, for: game.id)
+    }
+
+    private func effortRow(_ title: String, value: PlayEffort, onChange: @escaping (PlayEffort) -> Void) -> some View {
+        GridRow {
+            Text(title)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Picker(title, selection: Binding(get: { value }, set: onChange)) {
+                ForEach(PlayEffort.allCases, id: \.self) { effort in
+                    Text(effort.label).tag(effort)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 240)
+        }
+    }
+
+    private func minuteStepper(
+        _ title: String,
+        value: Int,
+        range: ClosedRange<Int>,
+        step: Int,
+        onChange: @escaping (Int) -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Stepper(
+                value: Binding(get: { value }, set: onChange),
+                in: range,
+                step: step
+            ) {
+                Text("\(value)m")
+                    .font(.callout.weight(.medium).monospacedDigit())
+                    .frame(width: 44, alignment: .leading)
+            }
+        }
+    }
+}
+
+/// Best on evidence and personal setup override kept visibly distinct.
+private struct BestOnDetailSection: View {
+    let game: Game
+    let store: AppStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Your preference")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Picker(
+                    "Preference",
+                    selection: Binding(
+                        get: { game.personal.setupPreference },
+                        set: { store.setSetupPreference($0, for: game.id) }
+                    )
+                ) {
+                    Text("Automatic").tag(SetupPreference?.none)
+                    ForEach(SetupPreference.allCases) { pref in
+                        Text(pref.label).tag(Optional(pref))
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                Text("Personal choices override the displayed Best on label without replacing setup evidence.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let assessment = game.bestOn {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("Setup evidence")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("Automatic: \(assessment.recommendation.label)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    SetupFitCard(title: "Steam Deck", symbol: "gamecontroller", fit: assessment.steamDeck)
+                    SetupFitCard(title: "Desktop / PC", symbol: "desktopcomputer", fit: assessment.pc)
+                }
+            } else {
+                ContentUnavailableView {
+                    Label("No setup evidence yet", systemImage: "checkmark.seal")
+                } description: {
+                    Text("Connect Steam and ProtonDB in Batch 4 to evaluate setup compatibility, or pick your preference above.")
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+            }
+        }
+    }
+}
+
+private struct SetupFitCard: View {
+    let title: String
+    let symbol: String
+    let fit: SetupFit
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(title, systemImage: symbol)
+                    .font(.headline)
+                Spacer()
+                if let blocker = fit.blocker, !blocker.isEmpty {
+                    Text("Blocked")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(.red.opacity(0.12), in: Capsule())
+                } else if let score = fit.score {
+                    Text("\(score)%")
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(score >= 75 ? .green : (score >= 50 ? .orange : .red))
+                } else {
+                    Text("Unknown")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let score = fit.score, fit.blocker == nil {
+                ProgressView(value: Double(score), total: 100)
+                    .tint(score >= 75 ? .green : (score >= 50 ? .orange : .red))
+            }
+
+            if let blocker = fit.blocker, !blocker.isEmpty {
+                Label(blocker, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
+
+            Text(fit.reason)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+        }
     }
 }

@@ -15,6 +15,10 @@ struct HomeView: View {
 
                 playNowCallout
 
+                if !summary.playingByDevice.isEmpty {
+                    playingByDeviceSection(groups: summary.playingByDevice)
+                }
+
                 if !summary.continuePlaying.isEmpty {
                     shelfSection(title: "Continue Playing", games: summary.continuePlaying)
                 }
@@ -87,7 +91,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Not sure what to play?")
                     .font(.headline)
-                Text("Pick your time, energy, and mood to get three focused recommendations.")
+                Text("Pick your time, energy, and device to get three focused recommendations.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -108,6 +112,69 @@ struct HomeView: View {
         }
     }
 
+    private func playingByDeviceSection(groups: [DevicePlayingGroup]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Playing by Device")
+                .font(.title3.weight(.semibold))
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 14)], spacing: 14) {
+                ForEach(groups) { group in
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Label(group.device.name, systemImage: group.device.symbolName)
+                                .font(.headline)
+                            Spacer()
+                            Button("Pick") {
+                                store.playNowRequest.deviceID = group.device.id
+                                store.destination = .playNow
+                            }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                        }
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(group.games) { game in
+                                Button {
+                                    store.openGame(game.id)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        GameCoverArtwork(
+                                            title: game.title,
+                                            coverResource: game.coverResource,
+                                            cornerRadius: 5,
+                                            maxPixelSize: 120
+                                        )
+                                        .frame(width: 28, height: 42)
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(game.title)
+                                                .font(.system(size: 13, weight: .medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text(game.formattedPlaytime)
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                    }
+                }
+            }
+        }
+    }
+
     private func shelfSection(title: String, games: [Game]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(title)
@@ -117,7 +184,7 @@ struct HomeView: View {
                 HStack(spacing: 18) {
                     ForEach(games) { game in
                         Button {
-                            store.openedGameID = game.id
+                            store.openGame(game.id)
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 GameCoverArtwork(

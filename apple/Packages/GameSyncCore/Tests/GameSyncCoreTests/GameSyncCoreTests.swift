@@ -115,7 +115,7 @@ struct GameSyncCoreTests {
         let picks = PlayNowSelector.pick(
             from: demo.games,
             definitions: demo.definitions,
-            request: PlayNowRequest(timeBudget: .minutes30, energy: .low, activity: .runs, brainDead: true),
+            request: PlayNowRequest(timeBudget: .minutes30, energy: .medium, activity: .runs, brainDead: true),
             limit: 3
         )
         #expect(!picks.isEmpty)

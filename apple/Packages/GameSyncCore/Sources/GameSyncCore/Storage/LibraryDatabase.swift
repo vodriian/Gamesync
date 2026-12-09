@@ -73,7 +73,7 @@ public enum LibraryDatabaseError: Error, LocalizedError, Sendable {
 /// `personal_dirty` so Batch 5's CKSyncEngine can push incremental changes.
 public final class LibraryDatabase {
     private static let transientDestructor = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-    private static let currentSchemaVersion: Int32 = 1
+    private static let currentSchemaVersion: Int32 = 2
 
     private var db: OpaquePointer?
     private let encoder = JSONEncoder()
@@ -110,53 +110,66 @@ public final class LibraryDatabase {
         guard version < Self.currentSchemaVersion else { return }
 
         try inTransaction {
-            try execute("""
-                CREATE TABLE IF NOT EXISTS library_meta (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                );
-                """)
+            if version < 1 {
+                try execute("""
+                    CREATE TABLE IF NOT EXISTS library_meta (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    );
+                    """)
 
-            try execute("""
-                CREATE TABLE IF NOT EXISTS statuses (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    recommendable INTEGER NOT NULL,
-                    tint_name TEXT NOT NULL,
-                    position INTEGER NOT NULL
-                );
-                """)
+                try execute("""
+                    CREATE TABLE IF NOT EXISTS statuses (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        recommendable INTEGER NOT NULL,
+                        tint_name TEXT NOT NULL,
+                        position INTEGER NOT NULL
+                    );
+                    """)
 
-            try execute("""
-                CREATE TABLE IF NOT EXISTS collections (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    position INTEGER NOT NULL,
-                    archived INTEGER NOT NULL DEFAULT 0
-                );
-                """)
+                try execute("""
+                    CREATE TABLE IF NOT EXISTS collections (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        position INTEGER NOT NULL,
+                        archived INTEGER NOT NULL DEFAULT 0
+                    );
+                    """)
 
-            try execute("""
-                CREATE TABLE IF NOT EXISTS games (
-                    id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    summary TEXT NOT NULL,
-                    cover_resource TEXT,
-                    steam_app_id INTEGER,
-                    personal_json TEXT NOT NULL,
-                    steam_json TEXT,
-                    play_now_json TEXT,
-                    best_on_json TEXT,
-                    updated_at REAL NOT NULL,
-                    personal_dirty INTEGER NOT NULL DEFAULT 0
-                );
-                """)
+                try execute("""
+                    CREATE TABLE IF NOT EXISTS games (
+                        id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        summary TEXT NOT NULL,
+                        cover_resource TEXT,
+                        steam_app_id INTEGER,
+                        personal_json TEXT NOT NULL,
+                        steam_json TEXT,
+                        play_now_json TEXT,
+                        best_on_json TEXT,
+                        updated_at REAL NOT NULL,
+                        personal_dirty INTEGER NOT NULL DEFAULT 0
+                    );
+                    """)
 
-            try execute("""
-                CREATE INDEX IF NOT EXISTS idx_games_steam_app_id
-                ON games (steam_app_id)
-                WHERE steam_app_id IS NOT NULL;
-                """)
+                try execute("""
+                    CREATE INDEX IF NOT EXISTS idx_games_steam_app_id
+                    ON games (steam_app_id)
+                    WHERE steam_app_id IS NOT NULL;
+                    """)
+            }
+
+            if version < 2 {
+                try execute("""
+                    CREATE TABLE IF NOT EXISTS devices (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        symbol_name TEXT NOT NULL,
+                        position INTEGER NOT NULL
+                    );
+                    """)
+            }
 
             try execute("PRAGMA user_version = \(Self.currentSchemaVersion);")
         }
@@ -167,6 +180,7 @@ public final class LibraryDatabase {
     public func loadSnapshot() throws -> LibrarySnapshot {
         let statuses = try loadStatuses()
         let collections = try loadCollections()
+        let devices = try loadDevices()
         let libraryName = try metaValue(forKey: "library_name") ?? "My Library"
         let defaultStatusID = try metaValue(forKey: "default_status_id") ?? (statuses.first?.id ?? "backlog")
         let games = try loadGames()
@@ -177,7 +191,8 @@ public final class LibraryDatabase {
             name: libraryName,
             defaultStatusID: defaultStatusID,
             statuses: statuses.isEmpty ? StatusDefinition.defaults : statuses,
-            collections: collections
+            collections: collections,
+            devices: devices.isEmpty ? GamingDevice.defaults : devices
         )
 
         return LibrarySnapshot(
@@ -303,6 +318,23 @@ public final class LibraryDatabase {
             sqlite3_bind_int(colStmt, 3, Int32(index))
             try stepDone(colStmt)
         }
+
+        try execute("DELETE FROM devices;")
+        let devStmt = try prepare("""
+            INSERT INTO devices (id, name, symbol_name, position)
+            VALUES (?, ?, ?, ?);
+            """)
+        defer { sqlite3_finalize(devStmt) }
+
+        for (index, device) in definitions.devices.enumerated() {
+            sqlite3_reset(devStmt)
+            sqlite3_clear_bindings(devStmt)
+            bindText(devStmt, 1, device.id)
+            bindText(devStmt, 2, device.name)
+            bindText(devStmt, 3, device.symbolName)
+            sqlite3_bind_int(devStmt, 4, Int32(index))
+            try stepDone(devStmt)
+        }
     }
 
     private func upsertGameInternal(_ game: Game, markPersonalDirty: Bool) throws {
@@ -378,6 +410,19 @@ public final class LibraryDatabase {
                   let uuid = UUID(uuidString: rawID),
                   let name = columnText(stmt, 1) else { continue }
             result.append(GameCollection(id: uuid, name: name))
+        }
+        return result
+    }
+
+    private func loadDevices() throws -> [GamingDevice] {
+        let stmt = try prepare("SELECT id, name, symbol_name FROM devices ORDER BY position ASC;")
+        defer { sqlite3_finalize(stmt) }
+        var result: [GamingDevice] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let id = columnText(stmt, 0),
+                  let name = columnText(stmt, 1),
+                  let symbol = columnText(stmt, 2) else { continue }
+            result.append(GamingDevice(id: id, name: name, symbolName: symbol))
         }
         return result
     }

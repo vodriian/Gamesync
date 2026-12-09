@@ -125,6 +125,7 @@ private struct LibraryDisplayPopover: View {
                             Button("Clear") {
                                 store.filter.statusID = nil
                                 store.filter.collectionID = nil
+                                store.filter.deviceID = nil
                                 store.filter.favoritesOnly = false
                             }
                             .buttonStyle(.plain)
@@ -147,6 +148,16 @@ private struct LibraryDisplayPopover: View {
                             Divider()
                             ForEach(store.definitions.collections) { collection in
                                 Text(collection.name).tag(Optional(collection.id))
+                            }
+                        }
+                    }
+
+                    if !store.definitions.devices.isEmpty {
+                        Picker("Device", selection: $store.filter.deviceID) {
+                            Text("Any device").tag(String?.none)
+                            Divider()
+                            ForEach(store.definitions.devices) { device in
+                                Text(device.name).tag(Optional(device.id))
                             }
                         }
                     }
