@@ -15,13 +15,7 @@ struct LibraryCardsView: View {
                 ForEach(sections) { section in
                     VStack(alignment: .leading, spacing: 16) {
                         if !section.title.isEmpty {
-                            HStack(spacing: 8) {
-                                Text(section.title)
-                                    .font(.headline)
-                                Text(section.games.count, format: .number)
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
+                            LibrarySectionHeader(section: section, store: store)
                         }
 
                         LazyVGrid(columns: columns, spacing: 28) {

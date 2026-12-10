@@ -89,6 +89,57 @@ struct GameSyncCoreTests {
         #expect(balatroAppearances.count == 2)
     }
 
+    @Test("Grouping by status preserves definition order and omits empty statuses")
+    func statusGrouping() throws {
+        let demo = try DemoLibrary.load()
+        let owned = LibraryQuery.filteredAndSorted(
+            games: demo.games,
+            definitions: demo.definitions,
+            scope: .all,
+            filter: LibraryFilter(),
+            sort: .title,
+            descending: false
+        )
+        let sections = LibraryQuery.sections(from: owned, definitions: demo.definitions, groupBy: .status)
+        #expect(sections.first?.id == "status:playing")
+        #expect(sections.first?.title == "Playing")
+        #expect(sections.allSatisfy { !$0.games.isEmpty })
+
+        let totalGrouped = sections.reduce(0) { $0 + $1.games.count }
+        #expect(totalGrouped == owned.count)
+    }
+
+    @Test("Grouping by device uses associated devices and collects unassigned games")
+    func deviceGrouping() throws {
+        let demo = try DemoLibrary.load()
+        var games = demo.games
+        let idx = try #require(games.firstIndex { $0.title == "Hades" })
+        games[idx].personal.activeDeviceID = "steam-deck"
+        games[idx].personal.installedDeviceIDs = ["steam-deck", "switch-2"]
+
+        let unassignedIdx = try #require(games.firstIndex { $0.title == "Portal 2" })
+        games[unassignedIdx].personal.activeDeviceID = nil
+        games[unassignedIdx].personal.installedDeviceIDs = []
+
+        let owned = LibraryQuery.filteredAndSorted(
+            games: games,
+            definitions: demo.definitions,
+            scope: .all,
+            filter: LibraryFilter(),
+            sort: .title,
+            descending: false
+        )
+        let sections = LibraryQuery.sections(from: owned, definitions: demo.definitions, groupBy: .device)
+        let deck = try #require(sections.first { $0.id == "device:steam-deck" })
+        let switch2 = try #require(sections.first { $0.id == "device:switch-2" })
+        let none = try #require(sections.first { $0.id == "device:none" })
+
+        #expect(deck.games.contains { $0.title == "Hades" })
+        #expect(switch2.games.contains { $0.title == "Hades" })
+        #expect(none.title == "No device assigned")
+        #expect(none.games.contains { $0.title == "Portal 2" })
+    }
+
     @Test("Play now excludes hidden, wishlisted, completed, and dropped games")
     func playNowEligibility() throws {
         let demo = try DemoLibrary.load()

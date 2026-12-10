@@ -76,6 +76,7 @@ final class IOSAppStore {
     var filter = LibraryFilter()
     var sort: SortField = .title { didSet { persistPreferencesIfReady() } }
     var sortDescending = false { didSet { persistPreferencesIfReady() } }
+    var groupBy: GroupBy = .none { didSet { persistPreferencesIfReady() } }
 
     var appearanceMode: IOSAppearanceMode = .system { didSet { persistPreferencesIfReady() } }
     var reduceMotionOverride = false { didSet { persistPreferencesIfReady() } }
@@ -137,6 +138,9 @@ final class IOSAppStore {
         }
 
         self.isHydrating = false
+        #if DEBUG
+        applyDebugLaunchArguments()
+        #endif
         configureCloudSync()
     }
 
@@ -158,6 +162,16 @@ final class IOSAppStore {
             filter: filter,
             sort: sort,
             descending: sortDescending
+        )
+    }
+
+    var groupedSections: [GameSection] {
+        // Wishlist items share a single virtual status, so ignore status grouping in Wishlist scope.
+        let effectiveGroup: GroupBy = (activeScope == .wishlist && groupBy == .status) ? .none : groupBy
+        return LibraryQuery.sections(
+            from: displayedGames,
+            definitions: definitions,
+            groupBy: effectiveGroup
         )
     }
 
@@ -562,6 +576,7 @@ final class IOSAppStore {
         games = snapshot.games
         sort = snapshot.preferences.sort
         sortDescending = snapshot.preferences.sortDescending
+        groupBy = snapshot.preferences.groupBy
         appearanceMode = IOSAppearanceMode(rawValue: snapshot.preferences.appearanceMode) ?? .system
         reduceMotionOverride = snapshot.preferences.reduceMotionOverride
         steamAccountInput = snapshot.preferences.steamAccountInput
@@ -579,6 +594,7 @@ final class IOSAppStore {
         let prefs = DevicePreferences(
             sort: sort,
             sortDescending: sortDescending,
+            groupBy: groupBy,
             appearanceMode: appearanceMode.rawValue,
             reduceMotionOverride: reduceMotionOverride,
             steamAccountInput: steamAccountInput,
@@ -592,4 +608,27 @@ final class IOSAppStore {
         )
         try? database?.savePreferences(prefs)
     }
+
+    #if DEBUG
+    private func applyDebugLaunchArguments() {
+        let args = ProcessInfo.processInfo.arguments
+        if let tabArg = args.first(where: { $0.hasPrefix("--tab=") }) {
+            switch String(tabArg.dropFirst("--tab=".count)) {
+            case "home": selectedTab = .home
+            case "playNow": selectedTab = .playNow
+            case "library": selectedTab = .library
+            case "settings": selectedTab = .settings
+            default: break
+            }
+        }
+        if let groupArg = args.first(where: { $0.hasPrefix("--library-group=") }) {
+            let value = String(groupArg.dropFirst("--library-group=".count))
+            if let parsed = GroupBy(rawValue: value) {
+                isHydrating = true
+                groupBy = parsed
+                isHydrating = false
+            }
+        }
+    }
+    #endif
 }

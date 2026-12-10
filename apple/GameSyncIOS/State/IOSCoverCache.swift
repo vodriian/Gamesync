@@ -1,6 +1,7 @@
 import Foundation
 import GameSyncCore
 import ImageIO
+import SwiftUI
 import UIKit
 
 enum IOSStoragePaths {
@@ -35,8 +36,24 @@ final class IOSCoverCache {
         cache.totalCostLimit = 80 * 1024 * 1024
         return cache
     }()
+    private var auraColorCache: [String: Color] = [:]
 
     private init() {}
+
+    func auraColor(for resource: String?) -> Color {
+        guard let resource, !resource.isEmpty else {
+            return Color(red: 0.42, green: 0.49, blue: 0.68)
+        }
+        if let cached = auraColorCache[resource] {
+            return cached
+        }
+        guard let img = image(for: resource, maxPixelSize: 64),
+              let sampled = Self.dominantAccentColor(from: img) else {
+            return Color(red: 0.42, green: 0.49, blue: 0.68)
+        }
+        auraColorCache[resource] = sampled
+        return sampled
+    }
 
     func image(for resource: String?, maxPixelSize: Int = 560) -> UIImage? {
         guard let resource, !resource.isEmpty else { return nil }
@@ -64,6 +81,54 @@ final class IOSCoverCache {
 
     func clear() {
         cache.removeAllObjects()
+        auraColorCache.removeAll()
+    }
+
+    private static func dominantAccentColor(from image: UIImage) -> Color? {
+        guard let cgImage = image.cgImage else { return nil }
+        let side = 12
+        var bytes = [UInt8](repeating: 0, count: side * side * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &bytes,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+
+        // Weight more saturated mid-tone pixels higher so dark margins or white logos don't wash out the aura.
+        var rSum = 0.0, gSum = 0.0, bSum = 0.0, wSum = 0.0
+        for i in stride(from: 0, to: bytes.count, by: 4) {
+            let r = Double(bytes[i]) / 255.0
+            let g = Double(bytes[i + 1]) / 255.0
+            let b = Double(bytes[i + 2]) / 255.0
+            let maxC = max(r, max(g, b))
+            let minC = min(r, min(g, b))
+            let sat = maxC > 0 ? (maxC - minC) / maxC : 0
+            let luma = 0.299 * r + 0.587 * g + 0.114 * b
+            let midToneBonus = (luma > 0.15 && luma < 0.88) ? 1.0 : 0.25
+            let weight = (0.15 + sat * sat * 2.4) * midToneBonus
+            rSum += r * weight
+            gSum += g * weight
+            bSum += b * weight
+            wSum += weight
+        }
+        guard wSum > 0 else { return nil }
+        var h: CGFloat = 0, s: CGFloat = 0, br: CGFloat = 0, a: CGFloat = 0
+        UIColor(red: rSum / wSum, green: gSum / wSum, blue: bSum / wSum, alpha: 1.0)
+            .getHue(&h, saturation: &s, brightness: &br, alpha: &a)
+        let boosted = UIColor(
+            hue: h,
+            saturation: min(0.85, max(0.38, s * 1.18)),
+            brightness: min(0.92, max(0.55, br * 1.08)),
+            alpha: 1.0
+        )
+        return Color(uiColor: boosted)
     }
 
     private static func downsample(url: URL, maxPixelSize: Int) -> UIImage? {

@@ -16,13 +16,7 @@ struct LibraryGridView: View {
                 ForEach(sections) { section in
                     VStack(alignment: .leading, spacing: 12) {
                         if !section.title.isEmpty {
-                            HStack(spacing: 8) {
-                                Text(section.title)
-                                    .font(.headline)
-                                Text(section.games.count, format: .number)
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
+                            LibrarySectionHeader(section: section, store: store)
                         }
 
                         LazyVGrid(columns: columns, spacing: 20) {
@@ -77,6 +71,42 @@ struct LibraryGridView: View {
                 return .handled
             }
             return .ignored
+        }
+    }
+}
+
+struct LibrarySectionHeader: View {
+    let section: GameSection
+    let store: AppStore
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if section.id.hasPrefix("status:") {
+                let statusID = String(section.id.dropFirst("status:".count))
+                Circle()
+                    .fill(store.statusColor(for: statusID))
+                    .frame(width: 8, height: 8)
+            } else if section.id.hasPrefix("device:") {
+                let deviceID = String(section.id.dropFirst("device:".count))
+                let symbol = store.definitions.device(for: deviceID)?.symbolName ?? "questionmark.circle"
+                Image(systemName: symbol)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(deviceID == "none" ? Color.secondary : Color.accentColor)
+            } else if section.id.hasPrefix("collection:") {
+                Image(systemName: "folder.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(section.title)
+                .font(.headline)
+
+            Text(section.games.count, format: .number)
+                .font(.caption.weight(.medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color.primary.opacity(0.06), in: Capsule())
         }
     }
 }

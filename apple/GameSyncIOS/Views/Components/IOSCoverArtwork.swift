@@ -6,6 +6,7 @@ struct IOSCoverArtwork: View {
     let coverResource: String?
     var cornerRadius: CGFloat = 12
     var maxPixelSize: Int = 560
+    var showsFallbackTitle: Bool = true
 
     var body: some View {
         ZStack {
@@ -15,8 +16,9 @@ struct IOSCoverArtwork: View {
                     .scaledToFill()
             } else {
                 ZStack {
+                    Color(.secondarySystemGroupedBackground)
                     LinearGradient(
-                        colors: [Color.secondary.opacity(0.22), Color.secondary.opacity(0.10)],
+                        colors: [Color.secondary.opacity(0.22), Color.secondary.opacity(0.08)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
@@ -24,12 +26,14 @@ struct IOSCoverArtwork: View {
                         Image(systemName: "gamecontroller")
                             .font(.title2.weight(.light))
                             .foregroundStyle(.secondary)
-                        Text(title)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(3)
-                            .padding(.horizontal, 10)
+                        if showsFallbackTitle {
+                            Text(title)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(3)
+                                .padding(.horizontal, 10)
+                        }
                     }
                 }
             }
