@@ -44,7 +44,7 @@ struct LibraryCardsView: View {
                     }
                 }
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, 24)
             .padding(.vertical, 24)
         }
         .focusable()

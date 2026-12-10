@@ -17,7 +17,8 @@ struct LibraryBoardView: View {
                     )
                 }
             }
-            .padding(20)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 20)
         }
     }
 }

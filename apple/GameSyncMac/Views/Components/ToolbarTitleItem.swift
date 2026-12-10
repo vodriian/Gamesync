@@ -8,13 +8,15 @@ struct ToolbarTitleItem<Content: View>: ToolbarContent {
         if #available(macOS 26.0, *) {
             ToolbarItem(placement: .navigation) {
                 content()
-                    .padding(.horizontal, 4)
+                    .padding(.leading, 16)
+                    .padding(.trailing, 4)
             }
             .sharedBackgroundVisibility(.hidden)
         } else {
             ToolbarItem(placement: .navigation) {
                 content()
-                    .padding(.horizontal, 4)
+                    .padding(.leading, 16)
+                    .padding(.trailing, 4)
             }
         }
     }

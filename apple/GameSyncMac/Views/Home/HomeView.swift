@@ -27,8 +27,8 @@ struct HomeView: View {
                     shelfSection(title: "Favorites", games: summary.favorites)
                 }
             }
-            .padding(.horizontal, 32)
-            .padding(.vertical, 28)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 26)
         }
         .toolbar {
             ToolbarTitleItem {

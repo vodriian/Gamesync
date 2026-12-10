@@ -44,7 +44,7 @@ struct PlayNowView: View {
                     }
                 }
             }
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 24)
             .padding(.vertical, 26)
         }
         .toolbar {
