@@ -16,11 +16,11 @@ public struct StatusDefinition: Identifiable, Hashable, Codable, Sendable {
     }
 
     public static let defaults: [StatusDefinition] = [
+        StatusDefinition(id: "wishlist", name: "Wishlist", recommendable: false, tintName: "blue"),
+        StatusDefinition(id: "backlog", name: "On shelf", recommendable: true, tintName: "secondary"),
         StatusDefinition(id: "playing", name: "Playing", recommendable: true, tintName: "green"),
-        StatusDefinition(id: "want-to-play", name: "Want to play", recommendable: true, tintName: "blue"),
-        StatusDefinition(id: "backlog", name: "Backlog", recommendable: true, tintName: "secondary"),
-        StatusDefinition(id: "paused", name: "Paused", recommendable: true, tintName: "orange"),
-        StatusDefinition(id: "completed", name: "Completed", recommendable: false, tintName: "purple"),
+        StatusDefinition(id: "paused", name: "On pause", recommendable: true, tintName: "orange"),
+        StatusDefinition(id: "completed", name: "Finished", recommendable: false, tintName: "purple"),
         StatusDefinition(id: "dropped", name: "Dropped", recommendable: false, tintName: "red")
     ]
 }
@@ -341,6 +341,73 @@ public struct PlayNowProfile: Hashable, Codable, Sendable {
             && stopping == .flexible
             && setupMinutes <= 3
     }
+
+    /// Simplified 0..2 complexity level (`0` = Chill/Autopilot, `1` = Balanced, `2` = Deep/Intense).
+    public var complexityLevel: Int {
+        if isBrainDeadFriendly && mechanicalEffort == .low {
+            return 0
+        }
+        if cognitiveEffort == .high || mechanicalEffort == .high || narrativeEffort == .high {
+            return 2
+        }
+        if cognitiveEffort == .low && mechanicalEffort == .low && narrativeEffort == .low {
+            return 0
+        }
+        return 1
+    }
+
+    public mutating func applyComplexityLevel(_ level: Int) {
+        switch level {
+        case ...0:
+            mechanicalEffort = .low
+            cognitiveEffort = .low
+            narrativeEffort = .low
+            onboardingEffort = .low
+            stopping = .flexible
+            setupMinutes = 1
+        case 2...:
+            mechanicalEffort = .high
+            cognitiveEffort = .high
+            narrativeEffort = .medium
+            onboardingEffort = .medium
+            stopping = .longStretch
+            setupMinutes = 3
+        default:
+            mechanicalEffort = .medium
+            cognitiveEffort = .medium
+            narrativeEffort = .low
+            onboardingEffort = .low
+            stopping = .checkpoint
+            setupMinutes = 2
+        }
+        isRuleEstimate = false
+    }
+
+    /// Maps session minutes into one of the four quick time-slot chips.
+    public var preferredTimeSlot: PlayTimeBudget {
+        if idealSessionMinutes <= 20 { return .minutes15 }
+        if idealSessionMinutes <= 40 { return .minutes30 }
+        if idealSessionMinutes <= 75 { return .minutes60 }
+        return .minutes90
+    }
+
+    public mutating func applyTimeSlot(_ slot: PlayTimeBudget) {
+        switch slot {
+        case .minutes15:
+            minSessionMinutes = 10
+            idealSessionMinutes = 15
+        case .minutes30:
+            minSessionMinutes = 15
+            idealSessionMinutes = 30
+        case .minutes60:
+            minSessionMinutes = 30
+            idealSessionMinutes = 60
+        case .minutes90, .unlimited:
+            minSessionMinutes = 45
+            idealSessionMinutes = 90
+        }
+        isRuleEstimate = false
+    }
 }
 
 public enum BestOnTarget: String, CaseIterable, Identifiable, Hashable, Codable, Sendable {
@@ -480,6 +547,8 @@ public struct PersonalData: Hashable, Codable, Sendable {
     public var playNowExcluded: Bool
     /// Cross-platform availability and ownership (Steam, Switch, PS5). Kept separate from status.
     public var platformCopies: [StorePlatform: PlatformCopy]
+    /// Manual session playtime tracked in GameSync (minutes). Nil or 0 hides playtime when no store time exists.
+    public var manualPlaytimeMinutes: Int?
 
     public init(
         statusID: String = "backlog",
@@ -495,7 +564,8 @@ public struct PersonalData: Hashable, Codable, Sendable {
         setupPreference: SetupPreference? = nil,
         playNowOverride: PlayNowProfile? = nil,
         playNowExcluded: Bool = false,
-        platformCopies: [StorePlatform: PlatformCopy] = [:]
+        platformCopies: [StorePlatform: PlatformCopy] = [:],
+        manualPlaytimeMinutes: Int? = nil
     ) {
         self.statusID = statusID
         self.rating = rating
@@ -511,6 +581,7 @@ public struct PersonalData: Hashable, Codable, Sendable {
         self.playNowOverride = playNowOverride
         self.playNowExcluded = playNowExcluded
         self.platformCopies = platformCopies
+        self.manualPlaytimeMinutes = manualPlaytimeMinutes
     }
 
     public init(from decoder: Decoder) throws {
@@ -529,6 +600,97 @@ public struct PersonalData: Hashable, Codable, Sendable {
         playNowOverride = try c.decodeIfPresent(PlayNowProfile.self, forKey: .playNowOverride)
         playNowExcluded = try c.decodeIfPresent(Bool.self, forKey: .playNowExcluded) ?? false
         platformCopies = try c.decodeIfPresent([StorePlatform: PlatformCopy].self, forKey: .platformCopies) ?? [:]
+        manualPlaytimeMinutes = try c.decodeIfPresent(Int.self, forKey: .manualPlaytimeMinutes)
+    }
+}
+
+/// A trailer or gameplay video shown in the About tab.
+public struct GameMediaVideo: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public var title: String
+    public var thumbnailURL: String
+    public var videoURL: String
+
+    public init(id: String, title: String, thumbnailURL: String, videoURL: String) {
+        self.id = id
+        self.title = title
+        self.thumbnailURL = thumbnailURL
+        self.videoURL = videoURL
+    }
+}
+
+/// Editorial verdict band for critic scores (Rotten Tomatoes–inspired original tiers).
+public enum CriticVerdict: String, Hashable, Codable, Sendable {
+    case certifiedHit
+    case freshPick
+    case mixed
+    case rough
+
+    public var label: String {
+        switch self {
+        case .certifiedHit: "Certified Hit"
+        case .freshPick: "Fresh Pick"
+        case .mixed: "Mixed"
+        case .rough: "Rough"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .certifiedHit: "Critics rave about it"
+        case .freshPick: "Broadly well reviewed"
+        case .mixed: "Split critic reception"
+        case .rough: "Tough critic consensus"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .certifiedHit: "flame.fill"
+        case .freshPick: "checkmark.seal.fill"
+        case .mixed: "scale.3d"
+        case .rough: "hand.thumbsdown.fill"
+        }
+    }
+}
+
+/// Critic review aggregate shown in the About tab (OpenCritic / Metacritic / IGDB).
+public struct CriticReviewSummary: Hashable, Codable, Sendable {
+    public var sourceName: String
+    public var score: Int
+    public var recommendPercent: Int?
+    public var url: String?
+
+    public init(sourceName: String = "OpenCritic", score: Int, recommendPercent: Int? = nil, url: String? = nil) {
+        self.sourceName = sourceName
+        self.score = score
+        self.recommendPercent = recommendPercent
+        self.url = url
+    }
+
+    public var verdict: CriticVerdict {
+        switch score {
+        case 85...: .certifiedHit
+        case 75...84: .freshPick
+        case 60...74: .mixed
+        default: .rough
+        }
+    }
+
+    public var tierLabel: String {
+        verdict.label
+    }
+
+    /// Direct critic page URL, falling back to a real search page on OpenCritic or Metacritic.
+    public func resolvedURL(for gameTitle: String) -> URL? {
+        if let url, !url.isEmpty, let direct = URL(string: url) {
+            return direct
+        }
+        let encoded = gameTitle.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        if sourceName.localizedCaseInsensitiveContains("metacritic") {
+            return URL(string: "https://www.metacritic.com/search/\(encoded)/")
+        }
+        return URL(string: "https://opencritic.com/browse/all?q=\(encoded)")
     }
 }
 
@@ -544,6 +706,12 @@ public struct SteamMetadata: Hashable, Codable, Sendable {
     public var releaseYear: String?
     /// Separate from Valve's Steam Deck assessment; never relabeled as Deck Verified.
     public var protonDBTier: String?
+    public var categories: [String]
+    public var developers: [String]
+    public var publishers: [String]
+    public var screenshotURLs: [String]
+    public var videos: [GameMediaVideo]
+    public var criticSummary: CriticReviewSummary?
 
     public init(
         appID: Int,
@@ -554,7 +722,13 @@ public struct SteamMetadata: Hashable, Codable, Sendable {
         lastPlayedDaysAgo: Int? = nil,
         wishlist: WishlistEntry? = nil,
         releaseYear: String? = nil,
-        protonDBTier: String? = nil
+        protonDBTier: String? = nil,
+        categories: [String] = [],
+        developers: [String] = [],
+        publishers: [String] = [],
+        screenshotURLs: [String] = [],
+        videos: [GameMediaVideo] = [],
+        criticSummary: CriticReviewSummary? = nil
     ) {
         self.appID = appID
         self.genres = genres
@@ -565,6 +739,85 @@ public struct SteamMetadata: Hashable, Codable, Sendable {
         self.wishlist = wishlist
         self.releaseYear = releaseYear
         self.protonDBTier = protonDBTier
+        self.categories = categories
+        self.developers = developers
+        self.publishers = publishers
+        self.screenshotURLs = screenshotURLs
+        self.videos = videos
+        self.criticSummary = criticSummary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        appID = try c.decode(Int.self, forKey: .appID)
+        genres = try c.decodeIfPresent([String].self, forKey: .genres) ?? []
+        storeTags = try c.decodeIfPresent([String].self, forKey: .storeTags) ?? []
+        playtimeMinutes = try c.decodeIfPresent(Int.self, forKey: .playtimeMinutes) ?? 0
+        platformPlaytime = try c.decodeIfPresent(PlatformPlaytime.self, forKey: .platformPlaytime) ?? PlatformPlaytime()
+        lastPlayedDaysAgo = try c.decodeIfPresent(Int.self, forKey: .lastPlayedDaysAgo)
+        wishlist = try c.decodeIfPresent(WishlistEntry.self, forKey: .wishlist)
+        releaseYear = try c.decodeIfPresent(String.self, forKey: .releaseYear)
+        protonDBTier = try c.decodeIfPresent(String.self, forKey: .protonDBTier)
+        categories = try c.decodeIfPresent([String].self, forKey: .categories) ?? []
+        developers = try c.decodeIfPresent([String].self, forKey: .developers) ?? []
+        publishers = try c.decodeIfPresent([String].self, forKey: .publishers) ?? []
+        screenshotURLs = try c.decodeIfPresent([String].self, forKey: .screenshotURLs) ?? []
+        videos = try c.decodeIfPresent([GameMediaVideo].self, forKey: .videos) ?? []
+        criticSummary = try c.decodeIfPresent(CriticReviewSummary.self, forKey: .criticSummary)
+    }
+}
+
+/// Unified catalog metadata rendered in the About tab (works for Steam, Switch, PS5, and manual games).
+public struct GameAboutMetadata: Hashable, Codable, Sendable {
+    public var summary: String?
+    public var genres: [String]
+    public var categories: [String]
+    public var developers: [String]
+    public var publishers: [String]
+    public var releaseYear: String?
+    public var screenshotURLs: [String]
+    public var videos: [GameMediaVideo]
+    public var criticSummary: CriticReviewSummary?
+    public var storeURL: String?
+    public var sourceLabel: String?
+    public var fetchedAt: Date?
+
+    public init(
+        summary: String? = nil,
+        genres: [String] = [],
+        categories: [String] = [],
+        developers: [String] = [],
+        publishers: [String] = [],
+        releaseYear: String? = nil,
+        screenshotURLs: [String] = [],
+        videos: [GameMediaVideo] = [],
+        criticSummary: CriticReviewSummary? = nil,
+        storeURL: String? = nil,
+        sourceLabel: String? = nil,
+        fetchedAt: Date? = nil
+    ) {
+        self.summary = summary
+        self.genres = genres
+        self.categories = categories
+        self.developers = developers
+        self.publishers = publishers
+        self.releaseYear = releaseYear
+        self.screenshotURLs = screenshotURLs
+        self.videos = videos
+        self.criticSummary = criticSummary
+        self.storeURL = storeURL
+        self.sourceLabel = sourceLabel
+        self.fetchedAt = fetchedAt
+    }
+
+    public var hasRichMedia: Bool {
+        !screenshotURLs.isEmpty || !videos.isEmpty || criticSummary != nil
+    }
+
+    /// True once metadata has been fetched and cached within the last 14 days so reopening About does not re-download.
+    public var isCacheFresh: Bool {
+        guard let fetchedAt else { return false }
+        return Date().timeIntervalSince(fetchedAt) < 14 * 24 * 60 * 60
     }
 }
 
@@ -579,6 +832,8 @@ public struct Game: Identifiable, Hashable, Codable, Sendable {
     public var steam: SteamMetadata?
     public var playNowProfile: PlayNowProfile?
     public var bestOn: BestOnAssessment?
+    /// Enriched catalog metadata for the About tab (IGDB, OpenCritic, Steam Store).
+    public var about: GameAboutMetadata?
 
     public init(
         id: UUID = UUID(),
@@ -588,7 +843,8 @@ public struct Game: Identifiable, Hashable, Codable, Sendable {
         personal: PersonalData = PersonalData(),
         steam: SteamMetadata? = nil,
         playNowProfile: PlayNowProfile? = nil,
-        bestOn: BestOnAssessment? = nil
+        bestOn: BestOnAssessment? = nil,
+        about: GameAboutMetadata? = nil
     ) {
         self.id = id
         self.title = title
@@ -598,6 +854,7 @@ public struct Game: Identifiable, Hashable, Codable, Sendable {
         self.steam = steam
         self.playNowProfile = playNowProfile
         self.bestOn = bestOn
+        self.about = about
     }
 
     /// Wishlisted games that are not owned appear only in the Wishlist scope.
@@ -612,16 +869,25 @@ public struct Game: Identifiable, Hashable, Codable, Sendable {
             .filter { $0.key != .steam }
             .compactMap(\.value.playtimeMinutes)
             .reduce(0, +)
-        return steamMinutes + nonSteamMinutes
+        return steamMinutes + nonSteamMinutes + max(0, personal.manualPlaytimeMinutes ?? 0)
     }
 
-    public var formattedPlaytime: String {
-        if playtimeMinutes <= 0 { return "Unplayed" }
+    public var hasPlaytime: Bool {
+        playtimeMinutes > 0
+    }
+
+    /// Formatted playtime string, or `nil` when empty so UI hides missing playtime cleanly.
+    public var formattedPlaytimeOrNil: String? {
+        guard playtimeMinutes > 0 else { return nil }
         let hours = Double(playtimeMinutes) / 60.0
         if hours < 1 {
             return "\(playtimeMinutes)m"
         }
         return hours.formatted(.number.precision(.fractionLength(hours < 10 ? 1 : 0))) + "h"
+    }
+
+    public var formattedPlaytime: String {
+        formattedPlaytimeOrNil ?? ""
     }
 
     /// Whole-star count (0–5) rounded from stored half-star rating.
@@ -694,6 +960,37 @@ public struct Game: Identifiable, Hashable, Codable, Sendable {
     /// Platforms where the game is available to buy/play, but not yet owned.
     public var availableNotOwnedPlatforms: [StorePlatform] {
         StorePlatform.allCases.filter { platformAccess(for: $0) == .available }
+    }
+
+    /// Merged catalog info shown in the About tab, combining enriched `about` with `steam` metadata.
+    public var effectiveAbout: GameAboutMetadata {
+        let a = about
+        let s = steam
+        let mergedSummary = (a?.summary?.isEmpty == false ? a?.summary : nil)
+            ?? (summary.isEmpty ? nil : summary)
+        let genres = (a?.genres.isEmpty == false ? a?.genres : nil) ?? s?.genres ?? []
+        let categories = (a?.categories.isEmpty == false ? a?.categories : nil) ?? s?.categories ?? []
+        let developers = (a?.developers.isEmpty == false ? a?.developers : nil) ?? s?.developers ?? []
+        let publishers = (a?.publishers.isEmpty == false ? a?.publishers : nil) ?? s?.publishers ?? []
+        let releaseYear = a?.releaseYear ?? s?.releaseYear
+        let screenshots = (a?.screenshotURLs.isEmpty == false ? a?.screenshotURLs : nil) ?? s?.screenshotURLs ?? []
+        let videos = (a?.videos.isEmpty == false ? a?.videos : nil) ?? s?.videos ?? []
+        let critic = a?.criticSummary ?? s?.criticSummary
+        let storeURL = a?.storeURL ?? s.map { "https://store.steampowered.com/app/\($0.appID)/" }
+        return GameAboutMetadata(
+            summary: mergedSummary,
+            genres: genres,
+            categories: categories,
+            developers: developers,
+            publishers: publishers,
+            releaseYear: releaseYear,
+            screenshotURLs: screenshots,
+            videos: videos,
+            criticSummary: critic,
+            storeURL: storeURL,
+            sourceLabel: a?.sourceLabel,
+            fetchedAt: a?.fetchedAt
+        )
     }
 }
 

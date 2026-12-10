@@ -350,6 +350,11 @@ struct IOSPlayNowView: View {
             }
             .overlay {
                 RoundedRectangle(cornerRadius: cardCorner, style: .continuous)
+                    .fill(Color.black.opacity(isCenter ? 0 : (isDark ? 0.24 : 0.10)))
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: cardCorner, style: .continuous)
                     .strokeBorder(borderColor, lineWidth: isCenter ? 1.5 : 0.75)
             }
             .shadow(
@@ -358,7 +363,7 @@ struct IOSPlayNowView: View {
                 y: isCenter ? 14 : 6
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(IOSOpaqueCardButtonStyle(reduceMotion: motionDisabled))
         .contextMenu {
             Button {
                 store.openedGameID = pick.game.id
@@ -375,7 +380,6 @@ struct IOSPlayNowView: View {
             }
         }
         .scaleEffect(isCenter ? 1.0 : 0.80)
-        .opacity(isCenter ? 1.0 : (isDark ? 0.80 : 0.86))
         .offset(x: xOffset, y: isCenter ? 0 : 18)
         .rotationEffect(.degrees(tiltDegrees))
         .zIndex(isCenter ? 10 : Double(5 - abs(slot)))
@@ -706,5 +710,16 @@ private extension GamingDevice {
         if name == "Nintendo Switch 2" { return "Switch 2" }
         if name == "PlayStation 5" { return "PS5" }
         return name
+    }
+}
+
+/// Tactile press-scale button style that never fades opacity so stacked fan cards stay completely opaque on press.
+private struct IOSOpaqueCardButtonStyle: ButtonStyle {
+    var reduceMotion: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.975 : 1.0)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.14), value: configuration.isPressed)
     }
 }

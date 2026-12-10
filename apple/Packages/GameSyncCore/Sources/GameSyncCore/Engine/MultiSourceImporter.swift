@@ -257,9 +257,10 @@ public enum SwitchListParser {
             return exact.id
         }
         switch lower {
-        case "done", "finished", "beaten", "beat": return definitions.status(for: "completed")?.id
-        case "want", "wanted", "next": return definitions.status(for: "want-to-play")?.id
-        case "hold", "on hold": return definitions.status(for: "paused")?.id
+        case "done", "finished", "completed", "beaten", "beat": return definitions.status(for: "completed")?.id
+        case "wishlist", "want", "wanted", "want to play", "next": return definitions.status(for: "wishlist")?.id
+        case "on shelf", "shelf", "backlog": return definitions.status(for: "backlog")?.id
+        case "on pause", "paused", "hold", "on hold": return definitions.status(for: "paused")?.id
         case "quit", "abandoned": return definitions.status(for: "dropped")?.id
         default: return nil
         }

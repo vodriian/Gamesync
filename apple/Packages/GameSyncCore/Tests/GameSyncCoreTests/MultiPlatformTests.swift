@@ -243,4 +243,154 @@ struct MultiPlatformTests {
         #expect(candidates[1].title == "ASTRO BOT")
         #expect(candidates[1].playtimeMinutes == 495)
     }
+
+    @Test("IGDB and OpenCritic parsers extract screenshots, YouTube trailers, scores, and platform availability")
+    func metadataEnrichmentParsers() throws {
+        let igdbJSON = """
+        [
+          {
+            "name": "Hades",
+            "summary": "Defy the god of the dead.",
+            "first_release_date": 1600300800,
+            "aggregated_rating": 93.4,
+            "platforms": [6, 130, 167],
+            "genres": [{"name": "Role-playing (RPG)"}, {"name": "Indie"}],
+            "game_modes": [{"name": "Single player"}],
+            "involved_companies": [{"developer": true, "publisher": true, "company": {"name": "Supergiant Games"}}],
+            "cover": {"image_id": "co39vc"},
+            "screenshots": [{"image_id": "sc6abc"}],
+            "videos": [{"name": "Launch Trailer", "video_id": "91t0ha9x0AE"}]
+          }
+        ]
+        """
+        let enriched = try #require(GameMetadataClient.parseIGDBGames(data: Data(igdbJSON.utf8), forTitle: "Hades"))
+        #expect(enriched.availablePlatforms == [.steam, .nintendoSwitch, .ps5])
+        #expect(enriched.about.releaseYear == "2020")
+        #expect(enriched.about.developers == ["Supergiant Games"])
+        #expect(enriched.about.screenshotURLs == ["https://images.igdb.com/igdb/image/upload/t_screenshot_big/sc6abc.jpg"])
+        #expect(enriched.about.videos.first?.videoURL == "https://www.youtube.com/watch?v=91t0ha9x0AE")
+        #expect(enriched.about.criticSummary?.score == 93)
+        #expect(enriched.about.criticSummary?.tierLabel == "Certified Hit")
+        #expect(enriched.coverImageURL == "https://images.igdb.com/igdb/image/upload/t_cover_big_2x/co39vc.jpg")
+
+        let ocDetail = """
+        {"name": "Hades", "topCriticScore": 93.6, "percentRecommended": 97.8}
+        """
+        let oc = try #require(GameMetadataClient.parseOpenCriticDetail(data: Data(ocDetail.utf8), id: 10181))
+        #expect(oc.score == 94)
+        #expect(oc.recommendPercent == 98)
+        #expect(oc.tierLabel == "Certified Hit")
+        #expect(oc.url == "https://opencritic.com/game/10181/hades")
+        #expect(oc.resolvedURL(for: "Hades")?.absoluteString == "https://opencritic.com/game/10181/hades")
+    }
+
+    @Test("Default statuses match canonical six columns and manual playtime hides when empty")
+    func statusesAndOptionalPlaytime() {
+        let names = StatusDefinition.defaults.map(\.name)
+        #expect(names == ["Wishlist", "On shelf", "Playing", "On pause", "Finished", "Dropped"])
+
+        var game = Game(title: "Hollow Knight", summary: "")
+        #expect(!game.hasPlaytime)
+        #expect(game.formattedPlaytimeOrNil == nil)
+
+        game.personal.manualPlaytimeMinutes = 90
+        #expect(game.hasPlaytime)
+        #expect(game.formattedPlaytimeOrNil?.hasSuffix("h") == true)
+        game.personal.manualPlaytimeMinutes = 45
+        #expect(game.formattedPlaytimeOrNil == "45m")
+
+        let fallbackCritic = CriticReviewSummary(sourceName: "Metacritic", score: 78)
+        #expect(fallbackCritic.verdict == .freshPick)
+        #expect(fallbackCritic.resolvedURL(for: "Hollow Knight")?.absoluteString.contains("metacritic.com") == true)
+
+        let freshAbout = GameAboutMetadata(summary: "Cached", fetchedAt: Date())
+        #expect(freshAbout.isCacheFresh)
+        let staleAbout = GameAboutMetadata(summary: "Old", fetchedAt: Date().addingTimeInterval(-20 * 24 * 60 * 60))
+        #expect(!staleAbout.isCacheFresh)
+    }
+
+    @Test("RAWG search, detail parser, suggestion merge, and library duplicate matcher")
+    func rawgSearchAndDuplicateValidation() throws {
+        let rawgSearchJSON = """
+        {
+          "results": [
+            {
+              "id": 274755,
+              "name": "Hades",
+              "released": "2020-09-17",
+              "background_image": "https://media.rawg.io/media/games/hades.jpg",
+              "metacritic": 93,
+              "platforms": [
+                {"platform": {"slug": "pc"}},
+                {"platform": {"slug": "nintendo-switch"}},
+                {"platform": {"slug": "playstation5"}}
+              ],
+              "genres": [{"name": "Action"}, {"name": "RPG"}]
+            },
+            {
+              "id": 891234,
+              "name": "Hades II",
+              "released": "2025-09-25",
+              "background_image": "https://media.rawg.io/media/games/hades2.jpg",
+              "metacritic": 94,
+              "platforms": [
+                {"platform": {"slug": "pc"}},
+                {"platform": {"slug": "nintendo-switch-2"}}
+              ],
+              "genres": [{"name": "Action"}]
+            }
+          ]
+        }
+        """
+        let rawgHits = GameMetadataClient.parseRAWGSearchResults(data: Data(rawgSearchJSON.utf8))
+        #expect(rawgHits.count == 2)
+        #expect(rawgHits[0].availablePlatforms == [.steam, .nintendoSwitch, .ps5])
+        #expect(rawgHits[0].releaseYear == "2020")
+        #expect(rawgHits[1].availablePlatforms == [.steam, .nintendoSwitch])
+
+        let steamSearchJSON = """
+        {
+          "items": [
+            {"id": 1145360, "name": "Hades", "tiny_image": "https://cdn.steam/hades.jpg", "metascore": "93"}
+          ]
+        }
+        """
+        let steamHits = GameMetadataClient.parseSteamSearchSuggestions(data: Data(steamSearchJSON.utf8))
+        let merged = GameMetadataClient.mergeSearchSuggestions(primary: rawgHits, secondary: steamHits, limit: 8)
+        #expect(merged.count == 2)
+        #expect(merged[0].steamAppID == 1145360)
+        #expect(merged[0].availablePlatforms == [.steam, .nintendoSwitch, .ps5])
+
+        let existing = [
+            Game(
+                title: "Hades",
+                summary: "",
+                personal: PersonalData(statusID: "playing"),
+                steam: SteamMetadata(appID: 1145360)
+            )
+        ]
+        #expect(LibraryDuplicateMatcher.match(title: "Hades", steamAppID: 1145360, in: existing)?.kind == .exact)
+        #expect(LibraryDuplicateMatcher.match(title: "Hades™", in: existing)?.kind == .exact)
+        #expect(LibraryDuplicateMatcher.match(title: "Hades (Switch)", in: existing)?.kind == .exact)
+        #expect(LibraryDuplicateMatcher.match(title: "Hades: Definitive Edition", in: existing)?.kind == .similar)
+        #expect(LibraryDuplicateMatcher.match(title: "Hades II", in: existing) == nil)
+    }
+
+    @Test("Home summary surfaces multi-device Playing games under every selected device")
+    func multiDeviceHomeSummary() {
+        let definitions = LibraryDefinitions()
+        let game = Game(
+            title: "Hades",
+            summary: "",
+            personal: PersonalData(
+                statusID: "playing",
+                activeDeviceID: "steam-deck",
+                installedDeviceIDs: ["steam-deck", "switch-2"]
+            )
+        )
+        let summary = LibraryQuery.homeSummary(from: [game], definitions: definitions)
+        let groupIDs = summary.playingByDevice.map(\.device.id)
+        #expect(groupIDs.contains("steam-deck"))
+        #expect(groupIDs.contains("switch-2"))
+    }
 }

@@ -50,6 +50,56 @@ struct LibraryTableView: View {
             }
             .width(min: 100, ideal: 120)
 
+            TableColumn("Devices") { game in
+                let devices = store.definitions.devices.filter { game.associatedDeviceIDs.contains($0.id) }
+                if !devices.isEmpty {
+                    HStack(spacing: 5) {
+                        ForEach(devices.prefix(2)) { device in
+                            HStack(spacing: 3) {
+                                Image(systemName: device.symbolName)
+                                    .font(.system(size: 10))
+                                Text(device.name)
+                                    .font(.caption)
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                        }
+                        if devices.count > 2 {
+                            Text("+\(devices.count - 2)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+            }
+            .width(min: 110, ideal: 155)
+
+            TableColumn("Collections") { game in
+                let cols = store.definitions.collections.filter { game.personal.collectionIDs.contains($0.id) }
+                if !cols.isEmpty {
+                    HStack(spacing: 5) {
+                        ForEach(cols.prefix(2)) { col in
+                            Text(col.name)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.primary.opacity(0.05), in: Capsule())
+                        }
+                        if cols.count > 2 {
+                            Text("+\(cols.count - 2)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+            }
+            .width(min: 110, ideal: 160)
+
             TableColumn("Rating") { game in
                 if game.isWishlisted {
                     Text("—")
@@ -73,11 +123,13 @@ struct LibraryTableView: View {
             .width(min: 88, ideal: 100)
 
             TableColumn("Playtime") { game in
-                Text(game.formattedPlaytime)
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(game.playtimeMinutes > 0 ? .primary : .tertiary)
+                if let playtime = game.formattedPlaytimeOrNil {
+                    Text(playtime)
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
-            .width(min: 72, ideal: 88)
+            .width(min: 64, ideal: 78)
 
             TableColumn("Fav") { game in
                 if !game.isWishlisted {

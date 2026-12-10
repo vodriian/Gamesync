@@ -8,15 +8,18 @@ struct LibraryBoardView: View {
     var body: some View {
         ScrollView(.horizontal) {
             HStack(alignment: .top, spacing: 14) {
-                ForEach(store.definitions.statuses) { status in
+                ForEach(Array(store.definitions.statuses.enumerated()), id: \.element.id) { index, status in
                     BoardColumnView(
                         status: status,
+                        columnIndex: index,
+                        totalColumns: store.definitions.statuses.count,
                         statusColor: store.statusColor(for: status.id),
                         games: games.filter { $0.personal.statusID == status.id },
                         store: store
                     )
                 }
             }
+            .animation(.snappy(duration: 0.24), value: store.definitions.statuses.map(\.id))
             .padding(.horizontal, 24)
             .padding(.vertical, 20)
         }
@@ -25,6 +28,8 @@ struct LibraryBoardView: View {
 
 private struct BoardColumnView: View {
     let status: StatusDefinition
+    let columnIndex: Int
+    let totalColumns: Int
     let statusColor: Color
     let games: [Game]
     let store: AppStore
@@ -34,11 +39,15 @@ private struct BoardColumnView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.tertiary)
                 Circle()
                     .fill(statusColor)
                     .frame(width: 8, height: 8)
                 Text(status.name)
                     .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
                 Text(games.count, format: .number)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -46,8 +55,52 @@ private struct BoardColumnView: View {
                     .padding(.vertical, 1)
                     .background(Color.primary.opacity(0.06), in: Capsule())
                 Spacer()
+
+                Menu {
+                    Button {
+                        withAnimation(.snappy(duration: 0.24)) {
+                            store.moveStatusColumn(id: status.id, offset: -1)
+                        }
+                    } label: {
+                        Label("Move Left", systemImage: "arrow.left")
+                    }
+                    .disabled(columnIndex == 0)
+
+                    Button {
+                        withAnimation(.snappy(duration: 0.24)) {
+                            store.moveStatusColumn(id: status.id, offset: 1)
+                        }
+                    } label: {
+                        Label("Move Right", systemImage: "arrow.right")
+                    }
+                    .disabled(columnIndex >= totalColumns - 1)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Move column")
             }
             .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+            .draggable("column:\(status.id)") {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 8, height: 8)
+                    Text(status.name)
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: Capsule())
+            }
 
             ScrollView {
                 LazyVStack(spacing: 10) {
@@ -55,7 +108,7 @@ private struct BoardColumnView: View {
                         BoardCardRow(game: game) {
                             store.openedGameID = game.id
                         }
-                        .draggable(game.id.uuidString)
+                        .draggable("game:\(game.id.uuidString)")
                         .contextMenu {
                             GameContextMenuItems(game: game, store: store)
                         }
@@ -90,12 +143,25 @@ private struct BoardColumnView: View {
         }
         .dropDestination(for: String.self) { items, _ in
             var handled = false
-            for rawID in items {
-                if let uuid = UUID(uuidString: rawID) {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        store.setStatus(status.id, for: uuid)
+            for payload in items {
+                if payload.hasPrefix("column:") {
+                    let sourceStatusID = String(payload.dropFirst("column:".count))
+                    if sourceStatusID != status.id {
+                        withAnimation(.snappy(duration: 0.24)) {
+                            store.moveStatusColumn(id: sourceStatusID, to: status.id)
+                        }
+                        handled = true
                     }
-                    handled = true
+                } else {
+                    let rawID = payload.hasPrefix("game:")
+                        ? String(payload.dropFirst("game:".count))
+                        : payload
+                    if let uuid = UUID(uuidString: rawID) {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            store.setStatus(status.id, for: uuid)
+                        }
+                        handled = true
+                    }
                 }
             }
             return handled

@@ -42,6 +42,12 @@ public struct SteamStoreDetails: Hashable, Sendable {
     public let releaseYear: String?
     public let priceText: String?
     public let discountPercent: Int?
+    public let categories: [String]
+    public let developers: [String]
+    public let publishers: [String]
+    public let screenshotURLs: [String]
+    public let videos: [GameMediaVideo]
+    public let criticSummary: CriticReviewSummary?
 
     public init(
         appID: Int,
@@ -50,7 +56,13 @@ public struct SteamStoreDetails: Hashable, Sendable {
         genres: [String],
         releaseYear: String? = nil,
         priceText: String? = nil,
-        discountPercent: Int? = nil
+        discountPercent: Int? = nil,
+        categories: [String] = [],
+        developers: [String] = [],
+        publishers: [String] = [],
+        screenshotURLs: [String] = [],
+        videos: [GameMediaVideo] = [],
+        criticSummary: CriticReviewSummary? = nil
     ) {
         self.appID = appID
         self.title = title
@@ -59,6 +71,12 @@ public struct SteamStoreDetails: Hashable, Sendable {
         self.releaseYear = releaseYear
         self.priceText = priceText
         self.discountPercent = discountPercent
+        self.categories = categories
+        self.developers = developers
+        self.publishers = publishers
+        self.screenshotURLs = screenshotURLs
+        self.videos = videos
+        self.criticSummary = criticSummary
     }
 }
 
@@ -224,6 +242,21 @@ public struct SteamClient: Sendable {
             discount = nil
         }
 
+        let screenshots = (details.screenshots ?? []).prefix(8).compactMap { $0.pathThumbnail ?? $0.pathFull }
+        let videos: [GameMediaVideo] = (details.movies ?? []).prefix(4).compactMap { movie in
+            guard let thumb = movie.thumbnail, !thumb.isEmpty else { return nil }
+            let url = movie.mp4?.max ?? movie.mp4?.q480 ?? movie.webm?.max ?? "https://store.steampowered.com/app/\(appID)/"
+            return GameMediaVideo(
+                id: String(movie.id),
+                title: movie.name ?? "Trailer",
+                thumbnailURL: thumb,
+                videoURL: url
+            )
+        }
+        let critic: CriticReviewSummary? = details.metacritic.map {
+            CriticReviewSummary(sourceName: "Metacritic", score: $0.score, recommendPercent: nil, url: $0.url)
+        }
+
         return SteamStoreDetails(
             appID: appID,
             title: details.name,
@@ -231,7 +264,13 @@ public struct SteamClient: Sendable {
             genres: (details.genres ?? []).map(\.description),
             releaseYear: year,
             priceText: priceText,
-            discountPercent: discount
+            discountPercent: discount,
+            categories: (details.categories ?? []).prefix(6).map(\.description),
+            developers: details.developers ?? [],
+            publishers: details.publishers ?? [],
+            screenshotURLs: screenshots,
+            videos: videos,
+            criticSummary: critic
         )
     }
 
@@ -430,6 +469,24 @@ public enum SteamLibraryMerger {
         if let year = details.releaseYear {
             steam.releaseYear = year
         }
+        if !details.categories.isEmpty {
+            steam.categories = details.categories
+        }
+        if !details.developers.isEmpty {
+            steam.developers = details.developers
+        }
+        if !details.publishers.isEmpty {
+            steam.publishers = details.publishers
+        }
+        if !details.screenshotURLs.isEmpty {
+            steam.screenshotURLs = details.screenshotURLs
+        }
+        if !details.videos.isEmpty {
+            steam.videos = details.videos
+        }
+        if let critic = details.criticSummary {
+            steam.criticSummary = critic
+        }
         if steam.wishlist != nil {
             steam.wishlist?.priceText = details.priceText
             steam.wishlist?.discountPercent = details.discountPercent
@@ -503,16 +560,55 @@ private struct StoreAppData: Decodable {
     let shortDescription: String?
     let isFree: Bool?
     let genres: [StoreGenre]?
+    let categories: [StoreGenre]?
+    let developers: [String]?
+    let publishers: [String]?
     let releaseDate: StoreReleaseDate?
     let priceOverview: StorePriceOverview?
+    let screenshots: [StoreScreenshot]?
+    let movies: [StoreMovie]?
+    let metacritic: StoreMetacritic?
 
     enum CodingKeys: String, CodingKey {
-        case name, genres
+        case name, genres, categories, developers, publishers, screenshots, movies, metacritic
         case shortDescription = "short_description"
         case isFree = "is_free"
         case releaseDate = "release_date"
         case priceOverview = "price_overview"
     }
+}
+
+private struct StoreScreenshot: Decodable {
+    let pathThumbnail: String?
+    let pathFull: String?
+
+    enum CodingKeys: String, CodingKey {
+        case pathThumbnail = "path_thumbnail"
+        case pathFull = "path_full"
+    }
+}
+
+private struct StoreMovie: Decodable {
+    let id: Int
+    let name: String?
+    let thumbnail: String?
+    let mp4: StoreVideoFormats?
+    let webm: StoreVideoFormats?
+}
+
+private struct StoreVideoFormats: Decodable {
+    let q480: String?
+    let max: String?
+
+    enum CodingKeys: String, CodingKey {
+        case q480 = "480"
+        case max
+    }
+}
+
+private struct StoreMetacritic: Decodable {
+    let score: Int
+    let url: String?
 }
 
 private struct StoreGenre: Decodable {

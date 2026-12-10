@@ -103,6 +103,8 @@ final class IOSAppStore {
     var showAddGameSheet = false
     var showConflictReview = false
     var activeImportSource: IOSImportSource?
+    var enrichingGameIDs: Set<UUID> = []
+    private var attemptedMetadataGameIDs: Set<UUID> = []
     var isSyncingSteam = false
     var lastSteamSyncMessage: String?
     var isAnalyzingAI = false
@@ -242,6 +244,93 @@ final class IOSAppStore {
             game.personal.activeDeviceID = deviceID
             if let deviceID, !game.personal.installedDeviceIDs.contains(deviceID) {
                 game.personal.installedDeviceIDs.append(deviceID)
+            }
+        }
+    }
+
+    /// Toggles a device in the game's multi-device "Playing on" list while keeping `activeDeviceID` synced.
+    func togglePlayingDevice(_ deviceID: String, for gameID: UUID) {
+        mutateGame(id: gameID) { game in
+            var devices = Array(game.associatedDeviceIDs)
+            if let idx = devices.firstIndex(of: deviceID) {
+                devices.remove(at: idx)
+            } else {
+                devices.append(deviceID)
+            }
+            let ordered = definitions.devices.map(\.id).filter { devices.contains($0) }
+            game.personal.installedDeviceIDs = ordered
+            if ordered.contains(deviceID) {
+                game.personal.activeDeviceID = deviceID
+            } else {
+                game.personal.activeDeviceID = ordered.first
+            }
+        }
+    }
+
+    func enrichAboutMetadata(for gameID: UUID, silent: Bool = false) {
+        guard !enrichingGameIDs.contains(gameID), let target = game(id: gameID) else { return }
+        if silent {
+            if target.about?.isCacheFresh == true || attemptedMetadataGameIDs.contains(gameID) {
+                return
+            }
+        }
+        attemptedMetadataGameIDs.insert(gameID)
+        enrichingGameIDs.insert(gameID)
+        let country = storeCountry
+        let rawgKey = readSecret(.rawgAPIKey)
+        let igdbID = readSecret(.igdbClientID)
+        let igdbSecret = readSecret(.igdbClientSecret)
+        let coversDir = IOSStoragePaths.coversDirectory
+
+        Task {
+            defer { enrichingGameIDs.remove(gameID) }
+            do {
+                let client = GameMetadataClient()
+                let enriched = try await client.enrich(
+                    game: target,
+                    country: country,
+                    rawgAPIKey: rawgKey.isEmpty ? nil : rawgKey,
+                    igdbClientID: igdbID.isEmpty ? nil : igdbID,
+                    igdbClientSecret: igdbSecret.isEmpty ? nil : igdbSecret
+                )
+
+                guard let idx = games.firstIndex(where: { $0.id == gameID }) else { return }
+                var updated = games[idx]
+                updated.about = enriched.about
+                if updated.summary.isEmpty, let summary = enriched.about.summary {
+                    updated.summary = summary
+                }
+                var personalChanged = false
+                for platform in enriched.availablePlatforms where updated.platformAccess(for: platform) == nil {
+                    updated.personal.platformCopies[platform] = PlatformCopy(state: .available, source: .manual)
+                    personalChanged = true
+                }
+                games[idx] = updated
+                try? database?.upsertGame(updated, markPersonalDirty: personalChanged)
+                if personalChanged {
+                    cloudCoordinator?.schedulePushForDirtyRecords()
+                }
+
+                if updated.coverResource == nil, let coverURLString = enriched.coverImageURL, let url = URL(string: coverURLString) {
+                    if let (data, resp) = try? await URLSession.shared.data(from: url),
+                       let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty {
+                        let safeName = "meta_\(gameID.uuidString.lowercased()).jpg"
+                        let dest = coversDir.appendingPathComponent(safeName)
+                        if (try? data.write(to: dest, options: .atomic)) != nil,
+                           let refreshIdx = games.firstIndex(where: { $0.id == gameID }) {
+                            games[refreshIdx].coverResource = "local:\(safeName)"
+                            try? database?.upsertGame(games[refreshIdx], markPersonalDirty: false)
+                        }
+                    }
+                }
+
+                if !silent {
+                    showToast(title: "Updated About info", detail: enriched.about.sourceLabel ?? updated.title)
+                }
+            } catch {
+                if !silent {
+                    showToast(title: "No metadata found", detail: error.localizedDescription, isWarning: true)
+                }
             }
         }
     }
@@ -462,7 +551,29 @@ final class IOSAppStore {
     func stopSession() {
         guard let session = activeSession else { return }
         activeSession = nil
-        showToast(title: "Session finished", detail: session.gameTitle)
+        let elapsedMinutes = Int(Date().timeIntervalSince(session.startedAt) / 60)
+        if elapsedMinutes >= 1 {
+            mutateGame(id: session.gameID) { game in
+                game.personal.manualPlaytimeMinutes = (game.personal.manualPlaytimeMinutes ?? 0) + elapsedMinutes
+            }
+            showToast(title: "Session finished", detail: "\(session.gameTitle) · +\(elapsedMinutes)m logged")
+        } else {
+            showToast(title: "Session finished", detail: session.gameTitle)
+        }
+    }
+
+    func logManualPlaytime(minutes: Int, for gameID: UUID) {
+        guard minutes > 0 else { return }
+        mutateGame(id: gameID) { game in
+            game.personal.manualPlaytimeMinutes = (game.personal.manualPlaytimeMinutes ?? 0) + minutes
+        }
+        showToast(title: "Logged \(minutes)m session")
+    }
+
+    func clearManualPlaytime(for gameID: UUID) {
+        mutateGame(id: gameID) { game in
+            game.personal.manualPlaytimeMinutes = nil
+        }
     }
 
     func skipPlayNowGame(_ id: UUID) {
@@ -613,6 +724,31 @@ final class IOSAppStore {
         try? database?.upsertConflicts(merge.conflicts)
         conflicts = (try? database?.loadConflicts()) ?? merge.conflicts
         showConflictReview = true
+    }
+
+    func clearLibrary() {
+        guard let database else { return }
+        let cleanDefinitions = LibraryDefinitions(
+            name: "My Library",
+            defaultStatusID: definitions.defaultStatusID,
+            statuses: definitions.statuses.isEmpty ? StatusDefinition.defaults : definitions.statuses,
+            collections: [],
+            devices: definitions.devices.isEmpty ? GamingDevice.defaults : definitions.devices
+        )
+        try? database.replaceLibrary(definitions: cleanDefinitions, games: [], markPersonalDirty: false)
+        try? FileManager.default.removeItem(at: IOSStoragePaths.coversDirectory)
+        try? IOSStoragePaths.ensureDirectoriesExist()
+        IOSCoverCache.shared.clear()
+        if let snap = try? database.loadSnapshot() {
+            isHydrating = true
+            apply(snapshot: snap)
+            isHydrating = false
+        }
+        conflicts = []
+        activeSession = nil
+        openedGameID = nil
+        playNowRequest.excludedGameIDs.removeAll()
+        showToast(title: "Library cleared", detail: "Ready for your real games")
     }
 
     func resetToSampleLibrary() {

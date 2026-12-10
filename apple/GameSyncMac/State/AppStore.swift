@@ -26,17 +26,17 @@ struct ToastItem: Identifiable, Equatable {
 }
 
 enum GameDetailTab: String, CaseIterable, Identifiable {
+    case about
     case personal
     case playNow
-    case bestOn
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
+        case .about: "About"
         case .personal: "Personal"
         case .playNow: "Play now"
-        case .bestOn: "Best on"
         }
     }
 }
@@ -112,7 +112,9 @@ final class AppStore {
     var destination: SidebarDestination = .scope(.all)
     var selectedGameIDs: Set<UUID> = []
     var openedGameID: UUID?
-    var openedDetailTab: GameDetailTab = .personal
+    var openedDetailTab: GameDetailTab = .about
+    var enrichingGameIDs: Set<UUID> = []
+    private var attemptedMetadataGameIDs: Set<UUID> = []
 
     // Presentation & filtering
     var filter = LibraryFilter()
@@ -288,6 +290,7 @@ final class AppStore {
 
     var smartGroups: [SmartGroup] {
         LibraryQuery.smartGroups(from: games, definitions: definitions)
+            .filter { $0.kind != .bestOn }
     }
 
     var homeSummary: HomeSummary {
@@ -302,7 +305,7 @@ final class AppStore {
         playNowSelection.picks
     }
 
-    func openGame(_ gameID: UUID, tab: GameDetailTab = .personal) {
+    func openGame(_ gameID: UUID, tab: GameDetailTab = .about) {
         selectedGameIDs = [gameID]
         openedDetailTab = tab
         openedGameID = gameID
@@ -451,6 +454,133 @@ final class AppStore {
             pushToast(title: "Playing on \(deviceName)", detail: updated.title)
         } else {
             pushToast(title: "Cleared active device", detail: updated.title)
+        }
+    }
+
+    /// Toggles a device in the game's multi-device "Playing on" list while keeping `activeDeviceID` synced.
+    func togglePlayingDevice(_ deviceID: String, for gameID: UUID) {
+        let deviceName = definitions.device(for: deviceID)?.name ?? deviceID
+        guard let updated = mutateGame(id: gameID, actionName: "Toggle \(deviceName)", mutation: { game in
+            var devices = Array(game.associatedDeviceIDs)
+            if let idx = devices.firstIndex(of: deviceID) {
+                devices.remove(at: idx)
+            } else {
+                devices.append(deviceID)
+            }
+            // Preserve definition ordering for predictable pills and headers.
+            let ordered = definitions.devices.map(\.id).filter { devices.contains($0) }
+            game.personal.installedDeviceIDs = ordered
+            if ordered.contains(deviceID) {
+                game.personal.activeDeviceID = deviceID
+            } else {
+                game.personal.activeDeviceID = ordered.first
+            }
+        }) else { return }
+
+        if updated.associatedDeviceIDs.contains(deviceID) {
+            pushToast(title: "Added \(deviceName)", detail: updated.title)
+        }
+    }
+
+    func enrichAboutMetadata(for gameID: UUID, silent: Bool = false) {
+        guard !enrichingGameIDs.contains(gameID), let target = game(id: gameID) else { return }
+        if silent {
+            if target.about?.isCacheFresh == true || attemptedMetadataGameIDs.contains(gameID) {
+                return
+            }
+        }
+        attemptedMetadataGameIDs.insert(gameID)
+        enrichingGameIDs.insert(gameID)
+        let country = storeCountry
+        let rawgKey = readSecret(.rawgAPIKey)
+        let igdbID = readSecret(.igdbClientID)
+        let igdbSecret = readSecret(.igdbClientSecret)
+        let coversDir = AppStoragePaths.coversDirectory
+
+        Task {
+            defer { enrichingGameIDs.remove(gameID) }
+            do {
+                let client = GameMetadataClient()
+                let enriched = try await client.enrich(
+                    game: target,
+                    country: country,
+                    rawgAPIKey: rawgKey.isEmpty ? nil : rawgKey,
+                    igdbClientID: igdbID.isEmpty ? nil : igdbID,
+                    igdbClientSecret: igdbSecret.isEmpty ? nil : igdbSecret
+                )
+
+                guard let idx = games.firstIndex(where: { $0.id == gameID }) else { return }
+                var updated = games[idx]
+                updated.about = enriched.about
+                if updated.summary.isEmpty, let summary = enriched.about.summary {
+                    updated.summary = summary
+                }
+                var personalChanged = false
+                for platform in enriched.availablePlatforms where updated.platformAccess(for: platform) == nil {
+                    updated.personal.platformCopies[platform] = PlatformCopy(state: .available, source: .manual)
+                    personalChanged = true
+                }
+                games[idx] = updated
+                try? database?.upsertGame(updated, markPersonalDirty: personalChanged)
+                if personalChanged {
+                    cloudCoordinator?.schedulePushForDirtyRecords()
+                }
+
+                if updated.coverResource == nil, let coverURLString = enriched.coverImageURL, let url = URL(string: coverURLString) {
+                    if let (data, resp) = try? await URLSession.shared.data(from: url),
+                       let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty {
+                        let safeName = "meta_\(gameID.uuidString.lowercased()).jpg"
+                        let dest = coversDir.appendingPathComponent(safeName)
+                        if (try? data.write(to: dest, options: .atomic)) != nil,
+                           let refreshIdx = games.firstIndex(where: { $0.id == gameID }) {
+                            games[refreshIdx].coverResource = "local:\(safeName)"
+                            try? database?.upsertGame(games[refreshIdx], markPersonalDirty: false)
+                        }
+                    }
+                }
+
+                if !silent {
+                    pushToast(title: "Updated About info", detail: enriched.about.sourceLabel ?? updated.title)
+                }
+            } catch {
+                if !silent {
+                    pushToast(kind: .warning, title: "No metadata found", detail: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func moveStatusColumn(id sourceID: String, to targetID: String) {
+        guard sourceID != targetID,
+              let fromIndex = definitions.statuses.firstIndex(where: { $0.id == sourceID }),
+              let toIndex = definitions.statuses.firstIndex(where: { $0.id == targetID }) else {
+            return
+        }
+        let item = definitions.statuses.remove(at: fromIndex)
+        definitions.statuses.insert(item, at: toIndex)
+        persistDefinitions()
+    }
+
+    func moveStatusColumn(id sourceID: String, offset: Int) {
+        guard let fromIndex = definitions.statuses.firstIndex(where: { $0.id == sourceID }) else { return }
+        let targetIndex = max(0, min(definitions.statuses.count - 1, fromIndex + offset))
+        guard targetIndex != fromIndex else { return }
+        let item = definitions.statuses.remove(at: fromIndex)
+        definitions.statuses.insert(item, at: targetIndex)
+        persistDefinitions()
+    }
+
+    func logManualPlaytime(minutes: Int, for gameID: UUID) {
+        guard minutes > 0 else { return }
+        mutateGame(id: gameID, actionName: "Log Playtime") { game in
+            game.personal.manualPlaytimeMinutes = (game.personal.manualPlaytimeMinutes ?? 0) + minutes
+        }
+        pushToast(title: "Logged \(minutes)m session")
+    }
+
+    func clearManualPlaytime(for gameID: UUID) {
+        mutateGame(id: gameID, actionName: "Clear Manual Playtime") { game in
+            game.personal.manualPlaytimeMinutes = nil
         }
     }
 
@@ -634,6 +764,145 @@ final class AppStore {
         openGame(id)
     }
 
+    var activeSearchProviderLabel: String {
+        var providers: [String] = []
+        if !readSecret(.igdbClientID).isEmpty && !readSecret(.igdbClientSecret).isEmpty {
+            providers.append("IGDB")
+        }
+        if !readSecret(.rawgAPIKey).isEmpty {
+            providers.append("RAWG")
+        }
+        providers.append("Steam")
+        return providers.joined(separator: " · ")
+    }
+
+    func searchCatalog(query: String) async -> [GameSearchSuggestion] {
+        let country = storeCountry
+        let rawgKey = readSecret(.rawgAPIKey)
+        let igdbID = readSecret(.igdbClientID)
+        let igdbSecret = readSecret(.igdbClientSecret)
+        let client = GameMetadataClient()
+        return await client.searchCatalog(
+            query: query,
+            country: country,
+            rawgAPIKey: rawgKey.isEmpty ? nil : rawgKey,
+            igdbClientID: igdbID.isEmpty ? nil : igdbID,
+            igdbClientSecret: igdbSecret.isEmpty ? nil : igdbSecret,
+            limit: 8
+        )
+    }
+
+    func duplicateMatch(for title: String, steamAppID: Int? = nil) -> LibraryDuplicateMatch? {
+        LibraryDuplicateMatcher.match(title: title, steamAppID: steamAppID, in: games)
+    }
+
+    func addGameFromSuggestion(
+        _ suggestion: GameSearchSuggestion?,
+        title rawTitle: String,
+        summary rawSummary: String,
+        statusID: String,
+        ownedPlatforms: Set<StorePlatform>,
+        playingDeviceIDs: Set<String>,
+        rating: Int?,
+        tags: [String],
+        collectionIDs: [UUID],
+        notes: String
+    ) {
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+
+        let gameID = UUID()
+        var copies: [StorePlatform: PlatformCopy] = [:]
+        if let available = suggestion?.availablePlatforms {
+            for platform in available {
+                copies[platform] = PlatformCopy(state: .available, source: .manual)
+            }
+        }
+        for platform in ownedPlatforms {
+            copies[platform] = PlatformCopy(
+                state: .owned,
+                format: .digital,
+                source: .manual,
+                externalID: platform == .steam ? suggestion?.steamAppID.map(String.init) : nil
+            )
+        }
+
+        let orderedDevices = definitions.devices.map(\.id).filter { playingDeviceIDs.contains($0) }
+        let steamMeta: SteamMetadata? = suggestion?.steamAppID.map { appID in
+            SteamMetadata(
+                appID: appID,
+                genres: suggestion?.genres ?? [],
+                releaseYear: suggestion?.releaseYear
+            )
+        }
+        let initialAbout: GameAboutMetadata? = suggestion.map { item in
+            GameAboutMetadata(
+                summary: item.summary,
+                genres: item.genres,
+                releaseYear: item.releaseYear,
+                criticSummary: item.metacriticScore.map {
+                    CriticReviewSummary(sourceName: "Metacritic", score: $0)
+                },
+                storeURL: item.steamAppID.map { "https://store.steampowered.com/app/\($0)/" },
+                sourceLabel: item.sourceName
+            )
+        }
+
+        let newGame = Game(
+            id: gameID,
+            title: title,
+            summary: rawSummary.trimmingCharacters(in: .whitespacesAndNewlines),
+            coverResource: nil,
+            personal: PersonalData(
+                statusID: statusID,
+                rating: rating,
+                favorite: false,
+                hidden: false,
+                tags: tags,
+                notes: notes,
+                collectionIDs: collectionIDs,
+                boardOrder: games.count,
+                activeDeviceID: orderedDevices.first,
+                installedDeviceIDs: orderedDevices,
+                platformCopies: copies
+            ),
+            steam: steamMeta,
+            about: initialAbout
+        )
+
+        games.append(newGame)
+        persistGame(newGame)
+        pushToast(title: "Added game", detail: newGame.title)
+
+        // Download cover immediately if suggestion provided a Steam AppID or artwork URL, then enrich About metadata.
+        let coversDir = AppStoragePaths.coversDirectory
+        let steamAppID = suggestion?.steamAppID
+        let coverURLString = suggestion?.coverURL
+        Task {
+            if let steamAppID {
+                let dest = coversDir.appendingPathComponent("steam_\(steamAppID).jpg")
+                let client = SteamClient()
+                if await client.downloadCover(appID: steamAppID, to: dest),
+                   let idx = games.firstIndex(where: { $0.id == gameID }) {
+                    games[idx].coverResource = "local:steam_\(steamAppID).jpg"
+                    try? database?.upsertGame(games[idx], markPersonalDirty: false)
+                }
+            } else if let coverURLString, let url = URL(string: coverURLString) {
+                if let (data, resp) = try? await URLSession.shared.data(from: url),
+                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty {
+                    let safeName = "meta_\(gameID.uuidString.lowercased()).jpg"
+                    let dest = coversDir.appendingPathComponent(safeName)
+                    if (try? data.write(to: dest, options: .atomic)) != nil,
+                       let idx = games.firstIndex(where: { $0.id == gameID }) {
+                        games[idx].coverResource = "local:\(safeName)"
+                        try? database?.upsertGame(games[idx], markPersonalDirty: false)
+                    }
+                }
+            }
+            enrichAboutMetadata(for: gameID, silent: true)
+        }
+    }
+
     func addManualGame(
         title rawTitle: String,
         summary rawSummary: String,
@@ -810,6 +1079,39 @@ final class AppStore {
         }
     }
 
+    func clearLibrary() {
+        guard let database else { return }
+        do {
+            let cleanDefinitions = LibraryDefinitions(
+                name: "My Library",
+                defaultStatusID: definitions.defaultStatusID,
+                statuses: definitions.statuses.isEmpty ? StatusDefinition.defaults : definitions.statuses,
+                collections: [],
+                devices: definitions.devices.isEmpty ? GamingDevice.defaults : definitions.devices
+            )
+            try database.replaceLibrary(definitions: cleanDefinitions, games: [], markPersonalDirty: false)
+            try? FileManager.default.removeItem(at: AppStoragePaths.coversDirectory)
+            try? AppStoragePaths.ensureDirectoriesExist()
+            CoverImageCache.shared.clear()
+
+            let snapshot = try database.loadSnapshot()
+            isHydrating = true
+            apply(snapshot: snapshot)
+            isHydrating = false
+            undoManager.removeAllActions()
+            conflicts = []
+            activeSession = nil
+            openedGameID = nil
+            selectedGameIDs = []
+            filter = LibraryFilter()
+            playNowRequest.excludedGameIDs.removeAll()
+            destination = .scope(.all)
+            pushToast(title: "Library cleared", detail: "Ready for your real games")
+        } catch {
+            pushToast(kind: .warning, title: "Could not clear library", detail: error.localizedDescription)
+        }
+    }
+
     func resetToSampleLibrary() {
         guard let database else { return }
         do {
@@ -856,7 +1158,15 @@ final class AppStore {
     func stopSession() {
         guard let session = activeSession else { return }
         activeSession = nil
-        pushToast(title: "Session finished", detail: session.gameTitle)
+        let elapsedMinutes = Int(Date().timeIntervalSince(session.startedAt) / 60)
+        if elapsedMinutes >= 1 {
+            mutateGame(id: session.gameID, actionName: "Log Session") { game in
+                game.personal.manualPlaytimeMinutes = (game.personal.manualPlaytimeMinutes ?? 0) + elapsedMinutes
+            }
+            pushToast(title: "Session finished", detail: "\(session.gameTitle) · +\(elapsedMinutes)m logged")
+        } else {
+            pushToast(title: "Session finished", detail: session.gameTitle)
+        }
     }
 
     // MARK: - Steam sync, ProtonDB, Local Steam, and AI integrations

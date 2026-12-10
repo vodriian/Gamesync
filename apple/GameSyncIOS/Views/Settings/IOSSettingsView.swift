@@ -4,8 +4,12 @@ import SwiftUI
 struct IOSSettingsView: View {
     @Bindable var store: IOSAppStore
     @State private var steamAPIKey = ""
+    @State private var rawgAPIKey = ""
+    @State private var igdbClientID = ""
+    @State private var igdbClientSecret = ""
     @State private var newDeviceName = ""
     @State private var confirmReset = false
+    @State private var confirmClearLibrary = false
 
     var body: some View {
         NavigationStack {
@@ -82,6 +86,30 @@ struct IOSSettingsView: View {
                     }
                 }
 
+                Section {
+                    SecureField("RAWG API Key", text: $rawgAPIKey)
+                        .onChange(of: rawgAPIKey) { _, val in
+                            store.saveSecret(val, for: .rawgAPIKey)
+                        }
+                    Link("Get free RAWG API key", destination: URL(string: "https://rawg.io/apidocs")!)
+
+                    TextField("Twitch Client ID (IGDB)", text: $igdbClientID)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onChange(of: igdbClientID) { _, val in
+                            store.saveSecret(val, for: .igdbClientID)
+                        }
+                    SecureField("Twitch Client Secret (IGDB)", text: $igdbClientSecret)
+                        .onChange(of: igdbClientSecret) { _, val in
+                            store.saveSecret(val, for: .igdbClientSecret)
+                        }
+                    Link("Create free Twitch / IGDB app", destination: URL(string: "https://dev.twitch.tv/console/apps")!)
+                } header: {
+                    Text("Game Catalog & Search (RAWG / IGDB)")
+                } footer: {
+                    Text("Stored in Keychain. Steam Store & OpenCritic work with no key; add RAWG or IGDB for Switch/PS5 exclusives, box art, and platform availability.")
+                }
+
                 Section("Appearance") {
                     Picker("Theme", selection: $store.appearanceMode) {
                         ForEach(IOSAppearanceMode.allCases) { mode in
@@ -92,15 +120,31 @@ struct IOSSettingsView: View {
                     Toggle("Reduce card tilt & shimmer", isOn: $store.reduceMotionOverride)
                 }
 
-                Section("Sample Data") {
-                    Button("Reset to Sample Library", role: .destructive) {
+                Section {
+                    Button("Clear Library (Start Fresh)", role: .destructive) {
+                        confirmClearLibrary = true
+                    }
+                    Button("Reset to Sample Library") {
                         confirmReset = true
                     }
+                } header: {
+                    Text("Library Data")
+                } footer: {
+                    Text("Clear Library removes all dummy or local games so you can start clean with real data and iCloud sync. Statuses, devices, and Keychain keys stay intact.")
                 }
             }
             .navigationTitle("Settings")
             .onAppear {
                 steamAPIKey = store.readSecret(.steamAPIKey)
+                rawgAPIKey = store.readSecret(.rawgAPIKey)
+                igdbClientID = store.readSecret(.igdbClientID)
+                igdbClientSecret = store.readSecret(.igdbClientSecret)
+            }
+            .confirmationDialog("Delete all games and start fresh?", isPresented: $confirmClearLibrary) {
+                Button("Delete All Games", role: .destructive) { store.clearLibrary() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Removes all games and collections while keeping your statuses, devices, and API keys.")
             }
             .confirmationDialog("Reset to Sample Library?", isPresented: $confirmReset) {
                 Button("Reset", role: .destructive) { store.resetToSampleLibrary() }

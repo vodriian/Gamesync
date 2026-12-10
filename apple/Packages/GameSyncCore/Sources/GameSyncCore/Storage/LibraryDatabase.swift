@@ -118,7 +118,7 @@ public enum LibraryDatabaseError: Error, LocalizedError, Sendable {
 /// `personal_dirty` so Batch 5's CKSyncEngine can push incremental changes.
 public final class LibraryDatabase {
     private static let transientDestructor = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-    private static let currentSchemaVersion: Int32 = 3
+    private static let currentSchemaVersion: Int32 = 5
 
     private var db: OpaquePointer?
     private let encoder = JSONEncoder()
@@ -234,6 +234,28 @@ public final class LibraryDatabase {
                         key TEXT PRIMARY KEY,
                         data BLOB NOT NULL
                     );
+                    """)
+            }
+
+            if version < 4 {
+                try execute("ALTER TABLE games ADD COLUMN about_json TEXT;")
+            }
+
+            if version >= 1 && version < 5 {
+                // Migrate legacy default status names and replace want-to-play with wishlist.
+                try execute("UPDATE statuses SET name = 'On shelf' WHERE id = 'backlog' AND name = 'Backlog';")
+                try execute("UPDATE statuses SET name = 'On pause' WHERE id = 'paused' AND name = 'Paused';")
+                try execute("UPDATE statuses SET name = 'Finished' WHERE id = 'completed' AND name = 'Completed';")
+                try execute("""
+                    UPDATE statuses
+                    SET id = 'wishlist', name = 'Wishlist', recommendable = 0, tint_name = 'blue'
+                    WHERE id = 'want-to-play'
+                      AND NOT EXISTS (SELECT 1 FROM statuses WHERE id = 'wishlist');
+                    """)
+                try execute("""
+                    UPDATE games
+                    SET personal_json = REPLACE(personal_json, '"statusID":"want-to-play"', '"statusID":"wishlist"')
+                    WHERE personal_json LIKE '%"want-to-play"%';
                     """)
             }
 
@@ -414,6 +436,7 @@ public final class LibraryDatabase {
     ) throws {
         try inTransaction {
             try execute("DELETE FROM games;")
+            try execute("DELETE FROM sync_conflicts;")
             try writeDefinitionsInternal(definitions)
             for game in games {
                 try upsertGameInternal(game, markPersonalDirty: markPersonalDirty)
@@ -522,10 +545,10 @@ public final class LibraryDatabase {
         let stmt = try prepare("""
             INSERT INTO games (
                 id, title, summary, cover_resource, steam_app_id,
-                personal_json, steam_json, play_now_json, best_on_json,
+                personal_json, steam_json, play_now_json, best_on_json, about_json,
                 updated_at, personal_dirty
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 summary = excluded.summary,
@@ -535,6 +558,7 @@ public final class LibraryDatabase {
                 steam_json = excluded.steam_json,
                 play_now_json = excluded.play_now_json,
                 best_on_json = excluded.best_on_json,
+                about_json = excluded.about_json,
                 updated_at = excluded.updated_at,
                 personal_dirty = CASE
                     WHEN excluded.personal_dirty = 1 THEN 1
@@ -556,8 +580,9 @@ public final class LibraryDatabase {
         bindOptionalText(stmt, 7, try game.steam.map { try encodeJSON($0) })
         bindOptionalText(stmt, 8, try game.playNowProfile.map { try encodeJSON($0) })
         bindOptionalText(stmt, 9, try game.bestOn.map { try encodeJSON($0) })
-        sqlite3_bind_double(stmt, 10, Date().timeIntervalSince1970)
-        sqlite3_bind_int(stmt, 11, markPersonalDirty ? 1 : 0)
+        bindOptionalText(stmt, 10, try game.about.map { try encodeJSON($0) })
+        sqlite3_bind_double(stmt, 11, Date().timeIntervalSince1970)
+        sqlite3_bind_int(stmt, 12, markPersonalDirty ? 1 : 0)
 
         try stepDone(stmt)
     }
@@ -610,7 +635,7 @@ public final class LibraryDatabase {
 
     private func loadGames() throws -> [Game] {
         let stmt = try prepare("""
-            SELECT id, title, summary, cover_resource, personal_json, steam_json, play_now_json, best_on_json
+            SELECT id, title, summary, cover_resource, personal_json, steam_json, play_now_json, best_on_json, about_json
             FROM games
             ORDER BY title COLLATE NOCASE ASC;
             """)
@@ -628,6 +653,7 @@ public final class LibraryDatabase {
             let steam = try columnText(stmt, 5).map { try decodeJSON(SteamMetadata.self, from: $0) }
             let playNow = try columnText(stmt, 6).map { try decodeJSON(PlayNowProfile.self, from: $0) }
             let bestOn = try columnText(stmt, 7).map { try decodeJSON(BestOnAssessment.self, from: $0) }
+            let about = try columnText(stmt, 8).map { try decodeJSON(GameAboutMetadata.self, from: $0) }
 
             result.append(
                 Game(
@@ -638,7 +664,8 @@ public final class LibraryDatabase {
                     personal: personal,
                     steam: steam,
                     playNowProfile: playNow,
-                    bestOn: bestOn
+                    bestOn: bestOn,
+                    about: about
                 )
             )
         }

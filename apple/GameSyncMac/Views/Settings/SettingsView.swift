@@ -29,6 +29,7 @@ struct SettingsView: View {
 private struct GeneralSettingsTab: View {
     @Bindable var store: AppStore
     @State private var confirmResetSample = false
+    @State private var confirmClearLibrary = false
     @State private var newDeviceName = ""
 
     var body: some View {
@@ -115,19 +116,49 @@ private struct GeneralSettingsTab: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Sample Data") {
+            Section("Library Data") {
                 HStack {
-                    Text("Replace the local database with the 12 bundled sample games.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Clear Library (Start Fresh)")
+                            .font(.callout.weight(.medium))
+                        Text("Delete all sample or local games and collections. Your statuses, devices, and API keys stay intact.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
-                    Button("Reset to Sample", role: .destructive) {
+                    Button("Clear Library…", role: .destructive) {
+                        confirmClearLibrary = true
+                    }
+                }
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Sample Library")
+                            .font(.callout.weight(.medium))
+                        Text("Replace the local database with the 12 bundled sample games.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Reset to Sample") {
                         confirmResetSample = true
                     }
                 }
             }
         }
         .formStyle(.grouped)
+        .confirmationDialog(
+            "Delete all games and start fresh?",
+            isPresented: $confirmClearLibrary,
+            titleVisibility: .visible
+        ) {
+            Button("Delete All Games", role: .destructive) {
+                store.clearLibrary()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Removes all dummy or local games and collections so you can start clean with real data and iCloud sync. Statuses, devices, and Keychain keys are kept.")
+        }
         .confirmationDialog(
             "Reset to the sample library?",
             isPresented: $confirmResetSample,
@@ -228,6 +259,9 @@ private struct IntegrationsSettingsTab: View {
     @Bindable var store: AppStore
     @State private var steamAPIKey = ""
     @State private var aiAPIKey = ""
+    @State private var rawgAPIKey = ""
+    @State private var igdbClientID = ""
+    @State private var igdbClientSecret = ""
 
     private var selectedProvider: AIProviderDescriptor {
         AIProviderDescriptor.provider(id: store.aiProviderID) ?? AIProviderDescriptor.all[0]
@@ -336,10 +370,50 @@ private struct IntegrationsSettingsTab: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Section("Game Catalog & Search (RAWG / IGDB)") {
+                SecureField("RAWG API Key", text: $rawgAPIKey, prompt: Text("Stored in macOS Keychain"))
+                    .onChange(of: rawgAPIKey) { _, newValue in
+                        store.saveSecret(newValue, for: .rawgAPIKey)
+                    }
+
+                HStack {
+                    Text("Powers live Switch, PS5, and PC autosuggestions when adding games (20,000 free requests/month).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Link("Get RAWG key", destination: URL(string: "https://rawg.io/apidocs")!)
+                        .font(.caption)
+                }
+
+                Divider()
+
+                TextField("Twitch Client ID (IGDB)", text: $igdbClientID, prompt: Text("Optional · macOS Keychain"))
+                    .onChange(of: igdbClientID) { _, newValue in
+                        store.saveSecret(newValue, for: .igdbClientID)
+                    }
+
+                SecureField("Twitch Client Secret (IGDB)", text: $igdbClientSecret, prompt: Text("Optional · macOS Keychain"))
+                    .onChange(of: igdbClientSecret) { _, newValue in
+                        store.saveSecret(newValue, for: .igdbClientSecret)
+                    }
+
+                HStack {
+                    Text("Steam Store & OpenCritic work with no key. Add RAWG or IGDB for Switch/PS5 exclusives, box art, and platform availability.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Link("Get IGDB key", destination: URL(string: "https://dev.twitch.tv/console/apps")!)
+                        .font(.caption)
+                }
+            }
         }
         .formStyle(.grouped)
         .onAppear {
             steamAPIKey = store.readSecret(.steamAPIKey)
+            rawgAPIKey = store.readSecret(.rawgAPIKey)
+            igdbClientID = store.readSecret(.igdbClientID)
+            igdbClientSecret = store.readSecret(.igdbClientSecret)
             if !selectedProvider.isLocal {
                 aiAPIKey = store.readSecret(.aiProviderKey(selectedProvider.id))
             }

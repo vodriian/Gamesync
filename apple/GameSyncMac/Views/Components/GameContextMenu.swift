@@ -49,10 +49,11 @@ struct GameContextMenuItems: View {
                     }
                     Divider()
                     ForEach(store.definitions.devices) { device in
+                        let selected = game.associatedDeviceIDs.contains(device.id)
                         Button {
-                            store.setActiveDevice(device.id, for: game.id)
+                            store.togglePlayingDevice(device.id, for: game.id)
                         } label: {
-                            if game.personal.activeDeviceID == device.id {
+                            if selected {
                                 Label(device.name, systemImage: "checkmark")
                             } else {
                                 Label(device.name, systemImage: device.symbolName)
@@ -75,6 +76,18 @@ struct GameContextMenuItems: View {
                                 Text(collection.name)
                             }
                         }
+                    }
+                }
+            }
+
+            Menu("Log Session") {
+                Button("+ 15 min") { store.logManualPlaytime(minutes: 15, for: game.id) }
+                Button("+ 30 min") { store.logManualPlaytime(minutes: 30, for: game.id) }
+                Button("+ 1 hour") { store.logManualPlaytime(minutes: 60, for: game.id) }
+                if (game.personal.manualPlaytimeMinutes ?? 0) > 0 {
+                    Divider()
+                    Button("Clear manual playtime", role: .destructive) {
+                        store.clearManualPlaytime(for: game.id)
                     }
                 }
             }

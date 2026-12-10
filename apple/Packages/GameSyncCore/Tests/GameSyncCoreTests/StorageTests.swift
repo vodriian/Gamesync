@@ -200,6 +200,30 @@ struct StorageTests {
         #expect(md.contains("**Hades**"))
         #expect(md.contains("## Wishlist"))
     }
+
+    @Test("Clearing sample library stays empty and initialized across reopen")
+    func clearLibraryStaysInitialized() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gs-clear-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dbURL = dir.appendingPathComponent("library.sqlite")
+        let demo = try DemoLibrary.load()
+        do {
+            let db = try LibraryDatabase(path: dbURL.path)
+            try db.replaceLibrary(definitions: demo.definitions, games: demo.games, markPersonalDirty: false)
+            let clean = LibraryDefinitions(name: "My Library", statuses: StatusDefinition.defaults, collections: [], devices: GamingDevice.defaults)
+            try db.replaceLibrary(definitions: clean, games: [], markPersonalDirty: false)
+        }
+
+        let reopened = try LibraryDatabase(path: dbURL.path)
+        let snap = try reopened.loadSnapshot()
+        #expect(!snap.isEmpty)
+        #expect(snap.games.isEmpty)
+        #expect(snap.definitions.name == "My Library")
+        #expect(snap.definitions.statuses.count == 6)
+        #expect(snap.definitions.devices.count == 4)
+    }
 }
 
 private extension JSONDecoder {

@@ -45,7 +45,7 @@ struct IOSHomeView: View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
             statCard(title: "Playing", value: "\(summary.playingCount)", symbol: "play.circle.fill", tint: .green)
             statCard(title: "Owned", value: "\(summary.totalOwned)", symbol: "square.grid.2x2.fill", tint: .accentColor)
-            statCard(title: "Completed", value: "\(summary.completedCount)", symbol: "checkmark.circle.fill", tint: .purple)
+            statCard(title: "Finished", value: "\(summary.completedCount)", symbol: "checkmark.circle.fill", tint: .purple)
             statCard(title: "Hours", value: "\(summary.totalHours)h", symbol: "clock.fill", tint: .orange)
         }
     }
@@ -95,9 +95,11 @@ struct IOSHomeView: View {
                                         .font(.subheadline.weight(.medium))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
-                                    Text(game.formattedPlaytime)
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
+                                    if let playtime = game.formattedPlaytimeOrNil {
+                                        Text(playtime)
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                                 Spacer()
                                 Image(systemName: "chevron.right")

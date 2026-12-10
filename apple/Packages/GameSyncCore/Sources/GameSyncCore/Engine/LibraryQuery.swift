@@ -10,7 +10,7 @@ public enum LibraryQuery {
             return false
         }
         if scope == .wishlist {
-            return game.isWishlisted
+            return game.isWishlisted || game.personal.statusID == "wishlist"
         }
         if game.isWishlisted {
             return false
@@ -272,7 +272,7 @@ public enum LibraryQuery {
             .sorted { ($0.personal.rating ?? 0) > ($1.personal.rating ?? 0) }
 
         let playingByDevice: [DevicePlayingGroup] = definitions.devices.compactMap { device in
-            let matching = playing.filter { $0.personal.activeDeviceID == device.id }
+            let matching = playing.filter { $0.associatedDeviceIDs.contains(device.id) }
             return matching.isEmpty ? nil : DevicePlayingGroup(device: device, games: matching)
         }
 

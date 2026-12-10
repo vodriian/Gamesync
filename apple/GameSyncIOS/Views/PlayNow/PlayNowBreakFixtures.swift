@@ -40,7 +40,7 @@ enum PlayNowBreakFixtures {
         statuses: [
             StatusDefinition(id: "long-playing", name: "Currently Playing (Second Playthrough)", recommendable: true, tintName: "green"),
             StatusDefinition(id: "on", name: "On", recommendable: true, tintName: "blue"),
-            StatusDefinition(id: "backlog", name: "Backlog", recommendable: true, tintName: "secondary")
+            StatusDefinition(id: "backlog", name: "On shelf", recommendable: true, tintName: "secondary")
         ],
         collections: [],
         devices: worstDevices

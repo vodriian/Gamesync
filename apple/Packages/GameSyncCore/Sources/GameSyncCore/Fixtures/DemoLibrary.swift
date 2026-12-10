@@ -59,6 +59,7 @@ public enum DemoLibrary {
                 deck: raw.sampleSteam?.platformMinutes?.deck ?? 0
             )
 
+            let aboutDemo = demoAboutByID[raw.id]
             let steam = SteamMetadata(
                 appID: raw.id,
                 genres: raw.sampleSteam?.genres ?? [],
@@ -66,7 +67,14 @@ public enum DemoLibrary {
                 playtimeMinutes: raw.playtimeMinutes,
                 platformPlaytime: platform,
                 lastPlayedDaysAgo: raw.sampleSteam?.lastPlayedDaysAgo,
-                wishlist: wishlist
+                wishlist: wishlist,
+                releaseYear: aboutDemo?.releaseYear,
+                categories: aboutDemo?.categories ?? ["Single-player"],
+                developers: aboutDemo?.developers ?? [],
+                publishers: aboutDemo?.publishers ?? [],
+                screenshotURLs: aboutDemo?.screenshots ?? [],
+                videos: aboutDemo?.videos ?? [],
+                criticSummary: aboutDemo?.critic
             )
 
             let demoDevice = demoDevicesByID[raw.id]
@@ -233,6 +241,167 @@ public enum DemoLibrary {
             .nintendoSwitch: PlatformCopy(state: .available, source: .manual),
             .ps5: PlatformCopy(state: .available, source: .manual)
         ]
+    ]
+
+    private struct DemoAboutInfo {
+        let releaseYear: String
+        let developers: [String]
+        let publishers: [String]
+        let categories: [String]
+        let critic: CriticReviewSummary
+        let screenshots: [String]
+        let videos: [GameMediaVideo]
+    }
+
+    private static let demoAboutByID: [Int: DemoAboutInfo] = [
+        1145360: DemoAboutInfo(
+            releaseYear: "2020",
+            developers: ["Supergiant Games"],
+            publishers: ["Supergiant Games"],
+            categories: ["Single-player", "Controller"],
+            critic: CriticReviewSummary(sourceName: "OpenCritic", score: 94, recommendPercent: 98, url: "https://opencritic.com/game/10181/hades"),
+            screenshots: [
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1145360/ss_8a9f0953e8a014bd3df2789c2835cb787cd3764d.600x338.jpg",
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1145360/ss_c0fed447426b69981cf1721756e753698015afab.600x338.jpg",
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1145360/ss_217b70678a2eea71a974fba1a4cd8baa660581bb.600x338.jpg"
+            ],
+            videos: [
+                GameMediaVideo(
+                    id: "hades-launch",
+                    title: "Hades v1.0 Launch Trailer",
+                    thumbnailURL: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1145360/header.jpg",
+                    videoURL: "https://store.steampowered.com/app/1145360/Hades/"
+                )
+            ]
+        ),
+        413150: DemoAboutInfo(
+            releaseYear: "2016",
+            developers: ["ConcernedApe"],
+            publishers: ["ConcernedApe"],
+            categories: ["Single-player", "Co-op"],
+            critic: CriticReviewSummary(sourceName: "OpenCritic", score: 89, recommendPercent: 96, url: "https://opencritic.com/game/2402/stardew-valley"),
+            screenshots: [
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/413150/ss_b887651a93b0525739049eb4194f633de2df75be.600x338.jpg",
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/413150/ss_4fa0866709ede3753fdf2745349b528d5e8c4054.600x338.jpg"
+            ],
+            videos: [
+                GameMediaVideo(
+                    id: "stardew-trailer",
+                    title: "Stardew Valley Trailer",
+                    thumbnailURL: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/413150/header.jpg",
+                    videoURL: "https://store.steampowered.com/app/413150/Stardew_Valley/"
+                )
+            ]
+        ),
+        2379780: DemoAboutInfo(
+            releaseYear: "2024",
+            developers: ["LocalThunk"],
+            publishers: ["Playstack"],
+            categories: ["Single-player", "Controller"],
+            critic: CriticReviewSummary(sourceName: "OpenCritic", score: 92, recommendPercent: 98, url: "https://opencritic.com/game/16341/balatro"),
+            screenshots: [
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/2379780/ss_4a48b2d5a4f788922638b6b6476d92f2950e7366.600x338.jpg",
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/2379780/ss_8042a37d2b57005f0f98817d57b249e8cf25343f.600x338.jpg"
+            ],
+            videos: [
+                GameMediaVideo(
+                    id: "balatro-launch",
+                    title: "Balatro Launch Trailer",
+                    thumbnailURL: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/2379780/header.jpg",
+                    videoURL: "https://store.steampowered.com/app/2379780/Balatro/"
+                )
+            ]
+        ),
+        367520: DemoAboutInfo(
+            releaseYear: "2017",
+            developers: ["Team Cherry"],
+            publishers: ["Team Cherry"],
+            categories: ["Single-player", "Controller"],
+            critic: CriticReviewSummary(sourceName: "OpenCritic", score: 90, recommendPercent: 97, url: "https://opencritic.com/game/4002/hollow-knight"),
+            screenshots: [
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/367520/ss_5384f9f8b96a0b9934b2bc35a4058376211636d2.600x338.jpg"
+            ],
+            videos: [
+                GameMediaVideo(
+                    id: "hk-trailer",
+                    title: "Hollow Knight Release Trailer",
+                    thumbnailURL: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/367520/header.jpg",
+                    videoURL: "https://store.steampowered.com/app/367520/Hollow_Knight/"
+                )
+            ]
+        ),
+        1055540: DemoAboutInfo(
+            releaseYear: "2019",
+            developers: ["adamgryu"],
+            publishers: ["adamgryu"],
+            categories: ["Single-player", "Controller"],
+            critic: CriticReviewSummary(sourceName: "OpenCritic", score: 85, recommendPercent: 96, url: "https://opencritic.com/game/8025/a-short-hike"),
+            screenshots: [
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1055540/ss_d9503d5e9414925107b799a1e307d5bc75d72840.600x338.jpg"
+            ],
+            videos: [
+                GameMediaVideo(
+                    id: "shorthike-trailer",
+                    title: "A Short Hike Trailer",
+                    thumbnailURL: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1055540/header.jpg",
+                    videoURL: "https://store.steampowered.com/app/1055540/A_Short_Hike/"
+                )
+            ]
+        ),
+        646570: DemoAboutInfo(
+            releaseYear: "2019",
+            developers: ["Mega Crit"],
+            publishers: ["Mega Crit"],
+            categories: ["Single-player"],
+            critic: CriticReviewSummary(sourceName: "OpenCritic", score: 89, recommendPercent: 95, url: "https://opencritic.com/game/7207/slay-the-spire"),
+            screenshots: [
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/646570/ss_8900060a6d482068b7a531598878222176359858.600x338.jpg"
+            ],
+            videos: [
+                GameMediaVideo(
+                    id: "sts-trailer",
+                    title: "Slay the Spire Trailer",
+                    thumbnailURL: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/646570/header.jpg",
+                    videoURL: "https://store.steampowered.com/app/646570/Slay_the_Spire/"
+                )
+            ]
+        ),
+        1245620: DemoAboutInfo(
+            releaseYear: "2022",
+            developers: ["FromSoftware"],
+            publishers: ["Bandai Namco"],
+            categories: ["Single-player", "Online Co-op"],
+            critic: CriticReviewSummary(sourceName: "OpenCritic", score: 95, recommendPercent: 98, url: "https://opencritic.com/game/12090/elden-ring"),
+            screenshots: [
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1245620/ss_e80a907c2c43337e53316c71555c3c3035a1343e.600x338.jpg"
+            ],
+            videos: [
+                GameMediaVideo(
+                    id: "er-trailer",
+                    title: "ELDEN RING Launch Trailer",
+                    thumbnailURL: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1245620/header.jpg",
+                    videoURL: "https://store.steampowered.com/app/1245620/ELDEN_RING/"
+                )
+            ]
+        ),
+        753640: DemoAboutInfo(
+            releaseYear: "2020",
+            developers: ["Mobius Digital"],
+            publishers: ["Annapurna Interactive"],
+            categories: ["Single-player", "Controller"],
+            critic: CriticReviewSummary(sourceName: "OpenCritic", score: 86, recommendPercent: 94, url: "https://opencritic.com/game/7815/outer-wilds"),
+            screenshots: [
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/753640/ss_e7b1154865319f89e40504427858b29b8e110644.600x338.jpg"
+            ],
+            videos: [
+                GameMediaVideo(
+                    id: "ow-trailer",
+                    title: "Outer Wilds Trailer",
+                    thumbnailURL: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/753640/header.jpg",
+                    videoURL: "https://store.steampowered.com/app/753640/Outer_Wilds/"
+                )
+            ]
+        )
     ]
 
     private static let demoWishlistPrices: [Int: (price: String, discount: Int?)] = [

@@ -15,6 +15,7 @@ public enum SyncField: String, CaseIterable, Hashable, Codable, Sendable {
     case playNowExcluded
     case playNowOverride
     case platforms
+    case manualPlaytime
 
     public var label: String {
         switch self {
@@ -31,6 +32,7 @@ public enum SyncField: String, CaseIterable, Hashable, Codable, Sendable {
         case .playNowExcluded: "Play now eligibility"
         case .playNowOverride: "Play now profile"
         case .platforms: "Platforms"
+        case .manualPlaytime: "Playtime"
         }
     }
 
@@ -201,6 +203,10 @@ public enum SyncConflictEngine {
                 return "\(platform.label): \(copy.state.label)"
             }.joined(separator: ", ")
         }
+        mergeField(.manualPlaytime, keyPath: \.manualPlaytimeMinutes) { minutes in
+            guard let minutes, minutes > 0 else { return "None" }
+            return "\(minutes)m"
+        }
 
         return PersonalMergeResult(merged: merged, conflicts: conflicts, changedLocally: changedLocally)
     }
@@ -233,6 +239,7 @@ public enum SyncConflictEngine {
             case .playNowExcluded: result.playNowExcluded = remote.playNowExcluded
             case .playNowOverride: result.playNowOverride = remote.playNowOverride
             case .platforms: result.platformCopies = remote.platformCopies
+            case .manualPlaytime: result.manualPlaytimeMinutes = remote.manualPlaytimeMinutes
             }
             return result
 

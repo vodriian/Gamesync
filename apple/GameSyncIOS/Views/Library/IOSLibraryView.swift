@@ -303,8 +303,8 @@ struct IOSLibraryView: View {
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-                } else {
-                    Text(game.playtimeMinutes > 0 ? "\(game.playtimeMinutes / 60)h" : "Not played")
+                } else if let playtime = game.formattedPlaytimeOrNil {
+                    Text(playtime)
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

@@ -63,7 +63,7 @@ public enum PlayNowRejection: String, CaseIterable, Comparable, Hashable, Sendab
         switch self {
         case .hidden: "Hidden"
         case .wishlisted: "On wishlist"
-        case .status: "Completed or dropped"
+        case .status: "Finished, wishlisted, or dropped"
         case .excluded: "Excluded from Play now"
         case .skipped: "Skipped this session"
         case .scope: "Outside selected scope"

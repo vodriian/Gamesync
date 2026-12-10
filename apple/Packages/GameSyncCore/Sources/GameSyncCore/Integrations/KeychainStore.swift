@@ -4,12 +4,18 @@ import Security
 public enum SecretKey: Hashable, Sendable {
     case steamAPIKey
     case psnNpsso
+    case rawgAPIKey
+    case igdbClientID
+    case igdbClientSecret
     case aiProviderKey(String)
 
     public var accountName: String {
         switch self {
         case .steamAPIKey: "steam_api_key"
         case .psnNpsso: "psn_npsso"
+        case .rawgAPIKey: "rawg_api_key"
+        case .igdbClientID: "igdb_client_id"
+        case .igdbClientSecret: "igdb_client_secret"
         case .aiProviderKey(let id): "ai_key_\(id)"
         }
     }

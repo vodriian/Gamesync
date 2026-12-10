@@ -101,8 +101,8 @@ struct GameSyncCoreTests {
             descending: false
         )
         let sections = LibraryQuery.sections(from: owned, definitions: demo.definitions, groupBy: .status)
-        #expect(sections.first?.id == "status:playing")
-        #expect(sections.first?.title == "Playing")
+        #expect(sections.first?.id == "status:backlog")
+        #expect(sections.first?.title == "On shelf")
         #expect(sections.allSatisfy { !$0.games.isEmpty })
 
         let totalGrouped = sections.reduce(0) { $0 + $1.games.count }

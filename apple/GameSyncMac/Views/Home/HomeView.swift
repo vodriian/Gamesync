@@ -63,7 +63,7 @@ struct HomeView: View {
                 store.filter = LibraryFilter(statusID: "playing")
                 store.destination = .scope(.all)
             }
-            HomeStatTile(title: "Completed", value: "\(summary.completedCount)", symbol: "checkmark.circle.fill", tint: .purple) {
+            HomeStatTile(title: "Finished", value: "\(summary.completedCount)", symbol: "checkmark.circle.fill", tint: .purple) {
                 store.filter = LibraryFilter(statusID: "completed")
                 store.destination = .scope(.all)
             }
@@ -151,9 +151,11 @@ struct HomeView: View {
                                                 .font(.system(size: 13, weight: .medium))
                                                 .foregroundStyle(.primary)
                                                 .lineLimit(1)
-                                            Text(game.formattedPlaytime)
-                                                .font(.caption2.monospacedDigit())
-                                                .foregroundStyle(.secondary)
+                                            if let playtime = game.formattedPlaytimeOrNil {
+                                                Text(playtime)
+                                                    .font(.caption2.monospacedDigit())
+                                                    .foregroundStyle(.secondary)
+                                            }
                                         }
                                         Spacer()
                                     }
@@ -202,9 +204,11 @@ struct HomeView: View {
                                     .lineLimit(1)
                                     .frame(width: 144, alignment: .leading)
 
-                                Text(game.formattedPlaytime)
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                if let playtime = game.formattedPlaytimeOrNil {
+                                    Text(playtime)
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                         .buttonStyle(.plain)
