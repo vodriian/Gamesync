@@ -295,9 +295,14 @@ public enum SteamLibraryMerger {
     ) -> MergeResult {
         var result = existing
         var indexByAppID: [Int: Int] = [:]
+        var indexByTitleKey: [String: Int] = [:]
         for (idx, game) in result.enumerated() {
             if let appID = game.steam?.appID {
                 indexByAppID[appID] = idx
+            }
+            let key = TitleNormalizer.strictKey(for: game.title)
+            if !key.isEmpty, indexByTitleKey[key] == nil {
+                indexByTitleKey[key] = idx
             }
         }
 
@@ -308,8 +313,17 @@ public enum SteamLibraryMerger {
             let daysAgo: Int? = item.lastPlayedUnix.map { ts in
                 max(0, Int((now.timeIntervalSince1970 - Double(ts)) / 86_400.0))
             }
+            let steamCopy = PlatformCopy(
+                state: .owned,
+                format: .digital,
+                source: .steamSync,
+                externalID: String(item.appID),
+                playtimeMinutes: item.playtimeMinutes > 0 ? item.playtimeMinutes : nil
+            )
+            let titleKey = TitleNormalizer.strictKey(for: item.name)
+            let matchedIndex = indexByAppID[item.appID] ?? (!titleKey.isEmpty ? indexByTitleKey[titleKey] : nil)
 
-            if let idx = indexByAppID[item.appID] {
+            if let idx = matchedIndex {
                 var game = result[idx]
                 var steam = game.steam ?? SteamMetadata(appID: item.appID)
                 steam.playtimeMinutes = item.playtimeMinutes
@@ -318,9 +332,12 @@ public enum SteamLibraryMerger {
                 // Once owned, clear active wishlist state.
                 steam.wishlist = nil
                 game.steam = steam
+                // Record Steam ownership while preserving Switch/PS5 copies and personal edits.
+                game.personal.platformCopies[.steam] = steamCopy
                 if game.title.isEmpty {
                     game.title = item.name
                 }
+                indexByAppID[item.appID] = idx
                 result[idx] = game
                 updated += 1
             } else {
@@ -331,7 +348,8 @@ public enum SteamLibraryMerger {
                     coverResource: nil,
                     personal: PersonalData(
                         statusID: defaultStatusID,
-                        boardOrder: result.count
+                        boardOrder: result.count,
+                        platformCopies: [.steam: steamCopy]
                     ),
                     steam: SteamMetadata(
                         appID: item.appID,
@@ -340,7 +358,11 @@ public enum SteamLibraryMerger {
                         lastPlayedDaysAgo: daysAgo
                     )
                 )
-                indexByAppID[item.appID] = result.count
+                let newIndex = result.count
+                indexByAppID[item.appID] = newIndex
+                if !titleKey.isEmpty {
+                    indexByTitleKey[titleKey] = newIndex
+                }
                 result.append(newGame)
                 added += 1
             }

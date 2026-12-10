@@ -14,6 +14,7 @@ public enum SyncField: String, CaseIterable, Hashable, Codable, Sendable {
     case setupPreference
     case playNowExcluded
     case playNowOverride
+    case platforms
 
     public var label: String {
         switch self {
@@ -29,11 +30,12 @@ public enum SyncField: String, CaseIterable, Hashable, Codable, Sendable {
         case .setupPreference: "Best on preference"
         case .playNowExcluded: "Play now eligibility"
         case .playNowOverride: "Play now profile"
+        case .platforms: "Platforms"
         }
     }
 
     public var supportsKeepBoth: Bool {
-        self == .notes || self == .tags
+        self == .notes || self == .tags || self == .platforms
     }
 }
 
@@ -192,6 +194,13 @@ public enum SyncConflictEngine {
             guard let profile else { return "Estimate" }
             return "\(profile.minSessionMinutes)–\(profile.idealSessionMinutes)m · \(profile.cognitiveEffort.label) load"
         }
+        mergeField(.platforms, keyPath: \.platformCopies) { copies in
+            if copies.isEmpty { return "None" }
+            return StorePlatform.allCases.compactMap { platform in
+                guard let copy = copies[platform] else { return nil }
+                return "\(platform.label): \(copy.state.label)"
+            }.joined(separator: ", ")
+        }
 
         return PersonalMergeResult(merged: merged, conflicts: conflicts, changedLocally: changedLocally)
     }
@@ -223,11 +232,24 @@ public enum SyncConflictEngine {
             case .setupPreference: result.setupPreference = remote.setupPreference
             case .playNowExcluded: result.playNowExcluded = remote.playNowExcluded
             case .playNowOverride: result.playNowOverride = remote.playNowOverride
+            case .platforms: result.platformCopies = remote.platformCopies
             }
             return result
 
         case .keepBoth:
             switch conflict.field {
+            case .platforms:
+                var combined = local.platformCopies
+                for (platform, remoteCopy) in remote.platformCopies {
+                    if let localCopy = combined[platform] {
+                        if remoteCopy.state == .owned && localCopy.state != .owned {
+                            combined[platform] = remoteCopy
+                        }
+                    } else {
+                        combined[platform] = remoteCopy
+                    }
+                }
+                result.platformCopies = combined
             case .notes:
                 let lhs = local.notes.trimmingCharacters(in: .whitespacesAndNewlines)
                 let rhs = remote.notes.trimmingCharacters(in: .whitespacesAndNewlines)

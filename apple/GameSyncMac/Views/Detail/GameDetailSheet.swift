@@ -178,6 +178,8 @@ struct GameDetailSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 if game.isWishlisted {
+                    platformsMatrixCard(for: game)
+                    Divider()
                     storeSection(for: game)
                 } else {
                     switch store.openedDetailTab {
@@ -259,6 +261,8 @@ struct GameDetailSheet: View {
                     }
                 }
             }
+
+            platformsMatrixCard(for: game)
 
             if !store.definitions.devices.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -371,6 +375,100 @@ struct GameDetailSheet: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
                 }
+            }
+        }
+    }
+
+    private func platformsMatrixCard(for game: Game) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Platforms")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+
+            VStack(spacing: 0) {
+                ForEach(Array(StorePlatform.allCases.enumerated()), id: \.element.id) { index, platform in
+                    let currentState = game.platformAccess(for: platform)
+                    let copy = game.platformCopy(for: platform)
+
+                    HStack(spacing: 10) {
+                        Image(systemName: platform.symbolName)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(currentState == .owned ? Color.accentColor : Color.secondary)
+                            .frame(width: 18)
+
+                        Text(platform.label)
+                            .font(.callout.weight(.medium))
+                            .frame(width: 62, alignment: .leading)
+
+                        Picker(
+                            platform.label,
+                            selection: Binding<Int>(
+                                get: {
+                                    switch currentState {
+                                    case nil: 0
+                                    case .available: 1
+                                    case .owned: 2
+                                    }
+                                },
+                                set: { idx in
+                                    let next: PlatformAccessState? = switch idx {
+                                    case 1: .available
+                                    case 2: .owned
+                                    default: nil
+                                    }
+                                    store.setPlatformAccess(next, for: platform, gameID: game.id)
+                                }
+                            )
+                        ) {
+                            Text("—").tag(0)
+                            Text("Available").tag(1)
+                            Text("Owned").tag(2)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 204)
+
+                        Spacer(minLength: 8)
+
+                        if let copy, copy.state == .owned {
+                            Menu {
+                                Button("Unspecified") {
+                                    store.setPlatformFormat(nil, for: platform, gameID: game.id)
+                                }
+                                ForEach(CopyFormat.allCases) { format in
+                                    Button {
+                                        store.setPlatformFormat(format, for: platform, gameID: game.id)
+                                    } label: {
+                                        if copy.format == format {
+                                            Label(format.label, systemImage: "checkmark")
+                                        } else {
+                                            Text(format.label)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Text(copy.format?.label ?? copy.source.label)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+
+                    if index < StorePlatform.allCases.count - 1 {
+                        Divider()
+                            .padding(.leading, 40)
+                    }
+                }
+            }
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
             }
         }
     }

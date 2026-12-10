@@ -68,6 +68,17 @@ private struct GeneralSettingsTab: View {
             }
 
             Section("Storage & Import") {
+                LabeledContent("Multi-Platform Import") {
+                    HStack(spacing: 8) {
+                        Button("Import Switch List…") {
+                            store.activeImportSource = .switchList
+                        }
+                        Button("Import from PS5…") {
+                            store.activeImportSource = .playStation
+                        }
+                    }
+                }
+
                 LabeledContent("Database") {
                     HStack(spacing: 8) {
                         Text(store.databaseFileURL.lastPathComponent)

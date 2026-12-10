@@ -43,6 +43,14 @@ struct GameSyncCommands: Commands {
 
             Divider()
 
+            Button("Import Switch List…") {
+                store.activeImportSource = .switchList
+            }
+
+            Button("Import from PlayStation (PS5)…") {
+                store.activeImportSource = .playStation
+            }
+
             Button("Import GameSync Library…") {
                 store.presentImportPanel()
             }

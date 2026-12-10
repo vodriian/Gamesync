@@ -46,12 +46,27 @@ struct IOSLibraryView: View {
                     groupMenu
                     sortMenu
 
-                    Button {
-                        store.showAddGameSheet = true
+                    Menu {
+                        Button {
+                            store.showAddGameSheet = true
+                        } label: {
+                            Label("Add Game", systemImage: "plus")
+                        }
+                        Divider()
+                        Button {
+                            store.activeImportSource = .switchList
+                        } label: {
+                            Label("Import Switch List", systemImage: "dpad")
+                        }
+                        Button {
+                            store.activeImportSource = .playStation
+                        } label: {
+                            Label("Import from PS5", systemImage: "tv")
+                        }
                     } label: {
                         Image(systemName: "plus")
                     }
-                    .accessibilityLabel("Add game")
+                    .accessibilityLabel("Add or import games")
                 }
             }
             .onChange(of: store.groupBy) { _, _ in
@@ -78,11 +93,33 @@ struct IOSLibraryView: View {
                 Label("By Device", systemImage: "gamecontroller").tag(GroupBy.device)
                 Label("By Collection", systemImage: "folder").tag(GroupBy.collection)
             }
+
+            Divider()
+
+            Picker("Platform", selection: Binding(
+                get: { store.filter.ownedPlatform },
+                set: { next in
+                    hapticCounter += 1
+                    withAnimation(.snappy(duration: 0.2)) {
+                        store.filter.ownedPlatform = next
+                    }
+                }
+            )) {
+                Text("Any platform").tag(StorePlatform?.none)
+                ForEach(StorePlatform.allCases) { platform in
+                    Label(
+                        store.activeScope == .wishlist ? "Available on \(platform.label)" : "Owned on \(platform.label)",
+                        systemImage: platform.symbolName
+                    )
+                    .tag(Optional(platform))
+                }
+            }
         } label: {
-            Image(systemName: store.groupBy == .none ? "rectangle.3.group" : "rectangle.3.group.fill")
-                .foregroundStyle(store.groupBy == .none ? Color.primary : Color.accentColor)
+            let active = store.groupBy != .none || store.filter.ownedPlatform != nil
+            Image(systemName: active ? "rectangle.3.group.fill" : "rectangle.3.group")
+                .foregroundStyle(active ? Color.accentColor : Color.primary)
         }
-        .accessibilityLabel("Group library")
+        .accessibilityLabel("Group and filter library")
     }
 
     private var sortMenu: some View {
@@ -241,36 +278,38 @@ struct IOSLibraryView: View {
 
     @ViewBuilder
     private func tileSubtitle(for game: Game, in section: GameSection) -> some View {
-        if game.isWishlisted {
-            Text(game.steam?.wishlist?.priceText ?? "Wishlist")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        } else if section.id.hasPrefix("status:") {
-            // Avoid repeating status under every card when already grouped by status.
-            if let deviceID = game.personal.activeDeviceID,
-               let device = store.definitions.device(for: deviceID) {
-                Label(device.name, systemImage: device.symbolName)
+        let platforms = game.isWishlisted ? game.availablePlatforms : game.ownedPlatforms
+
+        HStack(spacing: 4) {
+            if game.isWishlisted {
+                Text(game.steam?.wishlist?.priceText ?? "Wishlist")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-            } else if let rating = game.personal.rating {
-                HStack(spacing: 3) {
-                    Image(systemName: "star.fill")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.orange)
-                    Text(Double(rating) / 2.0, format: .number.precision(.fractionLength(rating.isMultiple(of: 2) ? 0 : 1)))
+            } else if section.id.hasPrefix("status:") {
+                // Avoid repeating status under every card when already grouped by status.
+                if let deviceID = game.personal.activeDeviceID,
+                   let device = store.definitions.device(for: deviceID) {
+                    Label(device.name, systemImage: device.symbolName)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else if let rating = game.personal.rating {
+                    HStack(spacing: 3) {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.orange)
+                        Text(Double(rating) / 2.0, format: .number.precision(.fractionLength(rating.isMultiple(of: 2) ? 0 : 1)))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(game.playtimeMinutes > 0 ? "\(game.playtimeMinutes / 60)h" : "Not played")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             } else {
-                Text(game.playtimeMinutes > 0 ? "\(game.playtimeMinutes / 60)h" : "Not played")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        } else {
-            HStack(spacing: 4) {
                 Circle()
                     .fill(store.statusColor(for: game.personal.statusID))
                     .frame(width: 5.5, height: 5.5)
@@ -278,6 +317,18 @@ struct IOSLibraryView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+            }
+
+            Spacer(minLength: 2)
+
+            if platforms.count > 1 || game.isWishlisted {
+                HStack(spacing: 2.5) {
+                    ForEach(platforms) { platform in
+                        Image(systemName: platform.symbolName)
+                            .font(.system(size: 8.5, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
             }
         }
     }
@@ -310,6 +361,31 @@ struct IOSLibraryView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Grouped by \(store.groupBy.label). Tap to clear grouping.")
+                }
+
+                if let platform = store.filter.ownedPlatform {
+                    Button {
+                        hapticCounter += 1
+                        withAnimation(.snappy(duration: 0.2)) {
+                            store.filter.ownedPlatform = nil
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: platform.symbolName)
+                                .font(.caption2.weight(.semibold))
+                            Text(platform.label)
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .opacity(0.75)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .foregroundStyle(Color.accentColor)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Filtered by \(platform.label). Tap to clear.")
                 }
 
                 scopeChip(.all, title: "All", count: store.count(for: .all))

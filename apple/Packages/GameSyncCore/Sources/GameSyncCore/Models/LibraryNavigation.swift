@@ -114,6 +114,7 @@ public struct LibraryFilter: Hashable, Sendable {
     public var statusID: String?
     public var collectionID: UUID?
     public var deviceID: String?
+    public var ownedPlatform: StorePlatform?
     public var favoritesOnly: Bool
 
     public init(
@@ -121,17 +122,19 @@ public struct LibraryFilter: Hashable, Sendable {
         statusID: String? = nil,
         collectionID: UUID? = nil,
         deviceID: String? = nil,
+        ownedPlatform: StorePlatform? = nil,
         favoritesOnly: Bool = false
     ) {
         self.searchText = searchText
         self.statusID = statusID
         self.collectionID = collectionID
         self.deviceID = deviceID
+        self.ownedPlatform = ownedPlatform
         self.favoritesOnly = favoritesOnly
     }
 
     public var hasActiveFacets: Bool {
-        statusID != nil || collectionID != nil || deviceID != nil || favoritesOnly
+        statusID != nil || collectionID != nil || deviceID != nil || ownedPlatform != nil || favoritesOnly
     }
 
     public var isEmpty: Bool {

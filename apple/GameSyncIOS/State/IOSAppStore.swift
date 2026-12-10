@@ -102,6 +102,7 @@ final class IOSAppStore {
     var openedGameID: UUID?
     var showAddGameSheet = false
     var showConflictReview = false
+    var activeImportSource: IOSImportSource?
     var isSyncingSteam = false
     var lastSteamSyncMessage: String?
     var isAnalyzingAI = false
@@ -241,6 +242,89 @@ final class IOSAppStore {
             game.personal.activeDeviceID = deviceID
             if let deviceID, !game.personal.installedDeviceIDs.contains(deviceID) {
                 game.personal.installedDeviceIDs.append(deviceID)
+            }
+        }
+    }
+
+    func setPlatformAccess(_ state: PlatformAccessState?, for platform: StorePlatform, gameID: UUID) {
+        mutateGame(id: gameID) { game in
+            if let state {
+                let existing = game.platformCopy(for: platform)
+                game.personal.platformCopies[platform] = PlatformCopy(
+                    state: state,
+                    format: state == .owned ? existing?.format : nil,
+                    source: existing?.source ?? .manual,
+                    externalID: existing?.externalID,
+                    playtimeMinutes: existing?.playtimeMinutes
+                )
+                if state == .owned {
+                    let deviceID = platform.defaultDeviceID
+                    if definitions.device(for: deviceID) != nil && !game.personal.installedDeviceIDs.contains(deviceID) {
+                        game.personal.installedDeviceIDs.append(deviceID)
+                    }
+                    if game.isWishlisted {
+                        game.steam?.wishlist = nil
+                    }
+                }
+            } else {
+                game.personal.platformCopies.removeValue(forKey: platform)
+            }
+        }
+    }
+
+    func setPlatformFormat(_ format: CopyFormat?, for platform: StorePlatform, gameID: UUID) {
+        mutateGame(id: gameID) { game in
+            var copy = game.platformCopy(for: platform) ?? PlatformCopy(state: .owned, source: .manual)
+            copy.format = format
+            game.personal.platformCopies[platform] = copy
+        }
+    }
+
+    @discardableResult
+    func applyMultiSourceImport(
+        plan: ImportPlan,
+        decisions: [UUID: ImportDecision]
+    ) -> MultiSourceImportSummary {
+        var updated = games
+        let summary = MultiSourceImportEngine.apply(
+            plan: plan,
+            decisions: decisions,
+            into: &updated,
+            definitions: definitions
+        )
+        games = updated
+        if let db = database {
+            for game in updated {
+                try? db.upsertGame(game, markPersonalDirty: true)
+            }
+        }
+        cloudCoordinator?.schedulePushForDirtyRecords()
+        return summary
+    }
+
+    func downloadImportedCovers(from candidates: [ImportCandidate]) {
+        let coversDir = IOSStoragePaths.coversDirectory
+        Task {
+            for candidate in candidates {
+                guard let urlString = candidate.coverURLString,
+                      let url = URL(string: urlString),
+                      let idx = games.firstIndex(where: {
+                          TitleNormalizer.strictKey(for: $0.title) == TitleNormalizer.strictKey(for: candidate.title)
+                      }),
+                      games[idx].coverResource == nil else { continue }
+
+                if let (data, response) = try? await URLSession.shared.data(from: url),
+                   let http = response as? HTTPURLResponse,
+                   (200...299).contains(http.statusCode),
+                   !data.isEmpty {
+                    let ext = url.pathExtension.isEmpty ? "jpg" : url.pathExtension.lowercased()
+                    let safeName = "psn_\(games[idx].id.uuidString.lowercased()).\(ext)"
+                    let dest = coversDir.appendingPathComponent(safeName)
+                    if (try? data.write(to: dest, options: .atomic)) != nil {
+                        games[idx].coverResource = "local:\(safeName)"
+                        try? database?.upsertGame(games[idx], markPersonalDirty: false)
+                    }
+                }
             }
         }
     }
@@ -627,6 +711,19 @@ final class IOSAppStore {
                 isHydrating = true
                 groupBy = parsed
                 isHydrating = false
+            }
+        }
+        if let openArg = args.first(where: { $0.hasPrefix("--open-game=") }) {
+            let title = String(openArg.dropFirst("--open-game=".count))
+            if let match = games.first(where: { $0.title.localizedCaseInsensitiveCompare(title) == .orderedSame }) {
+                openedGameID = match.id
+            }
+        }
+        if let importArg = args.first(where: { $0.hasPrefix("--open-import=") }) {
+            switch String(importArg.dropFirst("--open-import=".count)) {
+            case "switch": activeImportSource = .switchList
+            case "ps5": activeImportSource = .playStation
+            default: break
             }
         }
     }

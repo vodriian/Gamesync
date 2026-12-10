@@ -3,11 +3,13 @@ import Security
 
 public enum SecretKey: Hashable, Sendable {
     case steamAPIKey
+    case psnNpsso
     case aiProviderKey(String)
 
     public var accountName: String {
         switch self {
         case .steamAPIKey: "steam_api_key"
+        case .psnNpsso: "psn_npsso"
         case .aiProviderKey(let id): "ai_key_\(id)"
         }
     }

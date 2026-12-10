@@ -200,6 +200,21 @@ private struct GridGameTile: View {
 
                             Spacer(minLength: 4)
 
+                            let tilePlatforms = game.isWishlisted ? game.availablePlatforms : game.ownedPlatforms
+                            if !tilePlatforms.isEmpty {
+                                HStack(spacing: 3) {
+                                    ForEach(tilePlatforms) { platform in
+                                        Image(systemName: platform.symbolName)
+                                            .font(.system(size: 8.5, weight: .medium))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                                .accessibilityLabel(
+                                    (game.isWishlisted ? "Available on " : "Owned on ") +
+                                    tilePlatforms.map(\.label).joined(separator: ", ")
+                                )
+                            }
+
                             if let rating = game.personal.rating {
                                 HStack(spacing: 2) {
                                     Image(systemName: "star.fill")

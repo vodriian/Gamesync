@@ -70,6 +70,8 @@ struct IOSGameDetailSheet: View {
                             bestOnSection(for: game)
                         }
                     } else {
+                        platformsSection(for: game)
+
                         Section("Store Info") {
                             Text(game.summary.isEmpty ? "No description." : game.summary)
                                 .foregroundStyle(.secondary)
@@ -116,6 +118,8 @@ struct IOSGameDetailSheet: View {
             }
         }
 
+        platformsSection(for: game)
+
         Section("Ready on Devices") {
             ForEach(store.definitions.devices) { device in
                 Toggle(
@@ -142,6 +146,98 @@ struct IOSGameDetailSheet: View {
             Text(game.summary.isEmpty ? "No description saved." : game.summary)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func platformsSection(for game: Game) -> some View {
+        Section {
+            ForEach(StorePlatform.allCases) { platform in
+                let currentState = game.platformAccess(for: platform)
+                let copy = game.platformCopy(for: platform)
+
+                HStack(spacing: 10) {
+                    Image(systemName: platform.symbolName)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(currentState == .owned ? Color.accentColor : Color.secondary)
+                        .frame(width: 20)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(platform.label)
+                            .font(.subheadline.weight(.medium))
+
+                        if let copy, copy.state == .owned {
+                            let details = [copy.format?.label, copy.source.label].compactMap { $0 }.joined(separator: " · ")
+                            Text(details)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Spacer(minLength: 6)
+
+                    Picker(
+                        platform.label,
+                        selection: Binding<Int>(
+                            get: {
+                                switch currentState {
+                                case nil: 0
+                                case .available: 1
+                                case .owned: 2
+                                }
+                            },
+                            set: { idx in
+                                hapticCounter += 1
+                                let next: PlatformAccessState? = switch idx {
+                                case 1: .available
+                                case 2: .owned
+                                default: nil
+                                }
+                                store.setPlatformAccess(next, for: platform, gameID: game.id)
+                            }
+                        )
+                    ) {
+                        Text("—").tag(0)
+                        Text("Avail").tag(1)
+                        Text("Owned").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 154)
+
+                    if currentState == .owned {
+                        Menu {
+                            Button("Unspecified") {
+                                store.setPlatformFormat(nil, for: platform, gameID: game.id)
+                            }
+                            ForEach(CopyFormat.allCases) { format in
+                                Button {
+                                    store.setPlatformFormat(format, for: platform, gameID: game.id)
+                                } label: {
+                                    if copy?.format == format {
+                                        Label(format.label, systemImage: "checkmark")
+                                    } else {
+                                        Text(format.label)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 22, height: 22)
+                        }
+                        .accessibilityLabel("\(platform.label) copy format")
+                    } else {
+                        Color.clear
+                            .frame(width: 22, height: 22)
+                    }
+                }
+            }
+        } header: {
+            Text("Platforms")
+        } footer: {
+            Text("Mark where a game is available or owned. Owning a copy never changes your status or notes.")
         }
     }
 

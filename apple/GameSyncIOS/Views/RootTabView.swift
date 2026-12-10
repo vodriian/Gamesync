@@ -63,5 +63,8 @@ struct RootTabView: View {
         .sheet(isPresented: $store.showConflictReview) {
             IOSConflictReviewSheet(store: store)
         }
+        .sheet(item: $store.activeImportSource) { source in
+            IOSMultiSourceImportSheet(source: source, store: store)
+        }
     }
 }

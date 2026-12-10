@@ -126,6 +126,7 @@ private struct LibraryDisplayPopover: View {
                                 store.filter.statusID = nil
                                 store.filter.collectionID = nil
                                 store.filter.deviceID = nil
+                                store.filter.ownedPlatform = nil
                                 store.filter.favoritesOnly = false
                             }
                             .buttonStyle(.plain)
@@ -159,6 +160,15 @@ private struct LibraryDisplayPopover: View {
                             ForEach(store.definitions.devices) { device in
                                 Text(device.name).tag(Optional(device.id))
                             }
+                        }
+                    }
+
+                    Picker("Platform", selection: $store.filter.ownedPlatform) {
+                        Text("Any platform").tag(StorePlatform?.none)
+                        Divider()
+                        ForEach(StorePlatform.allCases) { platform in
+                            Label(platform.label, systemImage: platform.symbolName)
+                                .tag(Optional(platform))
                         }
                     }
 

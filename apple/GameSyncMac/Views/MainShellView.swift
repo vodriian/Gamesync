@@ -39,6 +39,9 @@ struct MainShellView: View {
         .sheet(isPresented: $store.showConflictReview) {
             ConflictReviewSheet(store: store)
         }
+        .sheet(item: $store.activeImportSource) { source in
+            MultiSourceImportSheet(source: source, store: store)
+        }
     }
 
     @ViewBuilder

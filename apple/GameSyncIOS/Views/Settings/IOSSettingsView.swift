@@ -69,6 +69,19 @@ struct IOSSettingsView: View {
                     .disabled(store.isSyncingSteam)
                 }
 
+                Section("Multi-Platform Import") {
+                    Button {
+                        store.activeImportSource = .switchList
+                    } label: {
+                        Label("Import Switch List", systemImage: "dpad")
+                    }
+                    Button {
+                        store.activeImportSource = .playStation
+                    } label: {
+                        Label("Import from PlayStation (PS5)", systemImage: "tv")
+                    }
+                }
+
                 Section("Appearance") {
                     Picker("Theme", selection: $store.appearanceMode) {
                         ForEach(IOSAppearanceMode.allCases) { mode in

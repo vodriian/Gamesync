@@ -178,6 +178,7 @@ final class AppStore {
     var showQuickOpen = false
     var showAddGameSheet = false
     var showConflictReview = false
+    var activeImportSource: MacImportSource?
     var isSyncingSteam = false
     var lastSteamSyncMessage: String?
     var isAnalyzingAI = false
@@ -450,6 +451,95 @@ final class AppStore {
             pushToast(title: "Playing on \(deviceName)", detail: updated.title)
         } else {
             pushToast(title: "Cleared active device", detail: updated.title)
+        }
+    }
+
+    func setPlatformAccess(_ state: PlatformAccessState?, for platform: StorePlatform, gameID: UUID) {
+        guard let current = game(id: gameID), current.platformAccess(for: platform) != state else { return }
+        let actionLabel = state.map { "\(platform.label): \($0.label)" } ?? "Clear \(platform.label)"
+        guard let updated = mutateGame(id: gameID, actionName: actionLabel, mutation: { game in
+            if let state {
+                let existing = game.platformCopy(for: platform)
+                game.personal.platformCopies[platform] = PlatformCopy(
+                    state: state,
+                    format: state == .owned ? existing?.format : nil,
+                    source: existing?.source ?? .manual,
+                    externalID: existing?.externalID,
+                    playtimeMinutes: existing?.playtimeMinutes
+                )
+                if state == .owned {
+                    let deviceID = platform.defaultDeviceID
+                    if definitions.device(for: deviceID) != nil && !game.personal.installedDeviceIDs.contains(deviceID) {
+                        game.personal.installedDeviceIDs.append(deviceID)
+                    }
+                    if game.isWishlisted {
+                        game.steam?.wishlist = nil
+                    }
+                }
+            } else {
+                game.personal.platformCopies.removeValue(forKey: platform)
+            }
+        }) else { return }
+
+        if let state {
+            pushToast(title: "\(platform.label): \(state.label)", detail: updated.title)
+        }
+    }
+
+    func setPlatformFormat(_ format: CopyFormat?, for platform: StorePlatform, gameID: UUID) {
+        _ = mutateGame(id: gameID, actionName: "Change Copy Format") { game in
+            var copy = game.platformCopy(for: platform) ?? PlatformCopy(state: .owned, source: .manual)
+            copy.format = format
+            game.personal.platformCopies[platform] = copy
+        }
+    }
+
+    @discardableResult
+    func applyMultiSourceImport(
+        plan: ImportPlan,
+        decisions: [UUID: ImportDecision]
+    ) -> MultiSourceImportSummary {
+        var updated = games
+        let summary = MultiSourceImportEngine.apply(
+            plan: plan,
+            decisions: decisions,
+            into: &updated,
+            definitions: definitions
+        )
+        games = updated
+        if let db = database {
+            for game in updated {
+                try? db.upsertGame(game, markPersonalDirty: true)
+            }
+        }
+        cloudCoordinator?.schedulePushForDirtyRecords()
+        return summary
+    }
+
+    func downloadImportedCovers(from candidates: [ImportCandidate]) {
+        let coversDir = AppStoragePaths.coversDirectory
+        Task {
+            for candidate in candidates {
+                guard let urlString = candidate.coverURLString,
+                      let url = URL(string: urlString),
+                      let idx = games.firstIndex(where: {
+                          TitleNormalizer.strictKey(for: $0.title) == TitleNormalizer.strictKey(for: candidate.title)
+                      }),
+                      games[idx].coverResource == nil else { continue }
+
+                if let (data, response) = try? await URLSession.shared.data(from: url),
+                   let http = response as? HTTPURLResponse,
+                   (200...299).contains(http.statusCode),
+                   !data.isEmpty {
+                    let ext = url.pathExtension.isEmpty ? "jpg" : url.pathExtension.lowercased()
+                    let safeName = "psn_\(games[idx].id.uuidString.lowercased()).\(ext)"
+                    let dest = coversDir.appendingPathComponent(safeName)
+                    if (try? data.write(to: dest, options: .atomic)) != nil {
+                        games[idx].coverResource = "local:\(safeName)"
+                        try? database?.upsertGame(games[idx], markPersonalDirty: false)
+                    }
+                }
+            }
         }
     }
 

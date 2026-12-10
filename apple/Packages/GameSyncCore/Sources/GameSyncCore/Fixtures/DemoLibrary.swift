@@ -70,6 +70,15 @@ public enum DemoLibrary {
             )
 
             let demoDevice = demoDevicesByID[raw.id]
+            let demoCopies = demoPlatformCopiesByID[raw.id] ?? [
+                .steam: PlatformCopy(
+                    state: (wishlist != nil && !(wishlist?.removed ?? false)) ? .available : .owned,
+                    format: (wishlist != nil && !(wishlist?.removed ?? false)) ? nil : .digital,
+                    source: .steamSync,
+                    externalID: String(raw.id),
+                    playtimeMinutes: raw.playtimeMinutes > 0 ? raw.playtimeMinutes : nil
+                )
+            ]
             let personal = PersonalData(
                 statusID: statusID,
                 rating: raw.rating,
@@ -80,7 +89,8 @@ public enum DemoLibrary {
                 collectionIDs: collectionIDs,
                 boardOrder: index,
                 activeDeviceID: demoDevice?.active,
-                installedDeviceIDs: demoDevice?.installed ?? []
+                installedDeviceIDs: demoDevice?.installed ?? [],
+                platformCopies: demoCopies
             )
 
             games.append(
@@ -175,6 +185,55 @@ public enum DemoLibrary {
             bytes[12], bytes[13], bytes[14], bytes[15]
         ))
     }
+
+    private static let demoPlatformCopiesByID: [Int: [StorePlatform: PlatformCopy]] = [
+        // Hades: owned on Steam + Switch, available on PS5
+        1145360: [
+            .steam: PlatformCopy(state: .owned, format: .digital, source: .steamSync, externalID: "1145360", playtimeMinutes: 1830),
+            .nintendoSwitch: PlatformCopy(state: .owned, format: .digital, source: .switchImport),
+            .ps5: PlatformCopy(state: .available, source: .manual)
+        ],
+        // Stardew Valley: owned on Steam + Switch
+        413150: [
+            .steam: PlatformCopy(state: .owned, format: .digital, source: .steamSync, externalID: "413150", playtimeMinutes: 4200),
+            .nintendoSwitch: PlatformCopy(state: .owned, format: .digital, source: .switchImport),
+            .ps5: PlatformCopy(state: .available, source: .manual)
+        ],
+        // Balatro: owned on Steam + Switch, available on PS5
+        2379780: [
+            .steam: PlatformCopy(state: .owned, format: .digital, source: .steamSync, externalID: "2379780", playtimeMinutes: 980),
+            .nintendoSwitch: PlatformCopy(state: .owned, format: .digital, source: .switchImport),
+            .ps5: PlatformCopy(state: .available, source: .manual)
+        ],
+        // Hollow Knight: owned on Steam, available on Switch + PS5
+        367520: [
+            .steam: PlatformCopy(state: .owned, format: .digital, source: .steamSync, externalID: "367520", playtimeMinutes: 1240),
+            .nintendoSwitch: PlatformCopy(state: .available, source: .manual),
+            .ps5: PlatformCopy(state: .available, source: .manual)
+        ],
+        // Elden Ring: owned on PS5, available on Steam
+        1245620: [
+            .steam: PlatformCopy(state: .available, source: .manual),
+            .ps5: PlatformCopy(state: .owned, format: .physical, source: .psnImport, playtimeMinutes: 360)
+        ],
+        // Cyberpunk 2077: owned on Steam, available on PS5
+        1091500: [
+            .steam: PlatformCopy(state: .owned, format: .digital, source: .steamSync, externalID: "1091500"),
+            .ps5: PlatformCopy(state: .available, source: .manual)
+        ],
+        // Outer Wilds (Wishlist): available everywhere
+        753640: [
+            .steam: PlatformCopy(state: .available, source: .steamSync, externalID: "753640"),
+            .nintendoSwitch: PlatformCopy(state: .available, source: .manual),
+            .ps5: PlatformCopy(state: .available, source: .manual)
+        ],
+        // Hogwarts Legacy (Wishlist): available everywhere
+        990080: [
+            .steam: PlatformCopy(state: .available, source: .steamSync, externalID: "990080"),
+            .nintendoSwitch: PlatformCopy(state: .available, source: .manual),
+            .ps5: PlatformCopy(state: .available, source: .manual)
+        ]
+    ]
 
     private static let demoWishlistPrices: [Int: (price: String, discount: Int?)] = [
         753640: ("$14.99", 40),

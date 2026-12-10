@@ -60,6 +60,15 @@ public enum LibraryQuery {
             if let deviceID = filter.deviceID, !game.associatedDeviceIDs.contains(deviceID) {
                 return false
             }
+            if let platform = filter.ownedPlatform {
+                // In Wishlist scope, platform filter matches availability; in library scopes, it matches ownership.
+                let matchesPlatform = (scope == .wishlist)
+                    ? game.platformAccess(for: platform) != nil
+                    : game.platformAccess(for: platform) == .owned
+                if !matchesPlatform {
+                    return false
+                }
+            }
             if filter.favoritesOnly && !game.personal.favorite {
                 return false
             }

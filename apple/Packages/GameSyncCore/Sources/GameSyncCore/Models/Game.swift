@@ -25,6 +25,108 @@ public struct StatusDefinition: Identifiable, Hashable, Codable, Sendable {
     ]
 }
 
+/// A storefront / console ecosystem where a game can be available or owned.
+/// Distinct from `GamingDevice` (physical hardware like Steam Deck, Switch 2, PS5, Mac).
+public enum StorePlatform: String, CaseIterable, Identifiable, Hashable, Codable, CodingKeyRepresentable, Sendable {
+    case steam
+    case nintendoSwitch = "switch"
+    case ps5
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .steam: "Steam"
+        case .nintendoSwitch: "Switch"
+        case .ps5: "PS5"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .steam: "gamecontroller"
+        case .nintendoSwitch: "dpad"
+        case .ps5: "tv"
+        }
+    }
+
+    public var defaultDeviceID: String {
+        switch self {
+        case .steam: "steam-deck"
+        case .nintendoSwitch: "switch-2"
+        case .ps5: "ps5"
+        }
+    }
+}
+
+/// Three-state ladder per platform (`nil` = not available, `.available` = exists there, `.owned` = owned copy).
+public enum PlatformAccessState: String, CaseIterable, Hashable, Codable, Sendable {
+    case available
+    case owned
+
+    public var label: String {
+        switch self {
+        case .available: "Available"
+        case .owned: "Owned"
+        }
+    }
+}
+
+public enum CopyFormat: String, CaseIterable, Identifiable, Hashable, Codable, Sendable {
+    case digital
+    case physical
+    case subscription
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .digital: "Digital"
+        case .physical: "Physical"
+        case .subscription: "Subscription"
+        }
+    }
+}
+
+public enum PlatformCopySource: String, Hashable, Codable, Sendable {
+    case manual
+    case steamSync
+    case switchImport
+    case psnImport
+
+    public var label: String {
+        switch self {
+        case .manual: "Manual"
+        case .steamSync: "Steam"
+        case .switchImport: "Switch list"
+        case .psnImport: "PSN"
+        }
+    }
+}
+
+/// Availability and ownership record for one storefront platform on a game.
+public struct PlatformCopy: Hashable, Codable, Sendable {
+    public var state: PlatformAccessState
+    public var format: CopyFormat?
+    public var source: PlatformCopySource
+    public var externalID: String?
+    public var playtimeMinutes: Int?
+
+    public init(
+        state: PlatformAccessState,
+        format: CopyFormat? = nil,
+        source: PlatformCopySource = .manual,
+        externalID: String? = nil,
+        playtimeMinutes: Int? = nil
+    ) {
+        self.state = state
+        self.format = format
+        self.source = source
+        self.externalID = externalID
+        self.playtimeMinutes = playtimeMinutes
+    }
+}
+
 /// A physical device where the user plays games (kept separate from store services).
 public struct GamingDevice: Identifiable, Hashable, Codable, Sendable {
     public let id: String
@@ -376,6 +478,8 @@ public struct PersonalData: Hashable, Codable, Sendable {
     public var playNowOverride: PlayNowProfile?
     /// Explicitly excluded from Play now suggestions (recoverable).
     public var playNowExcluded: Bool
+    /// Cross-platform availability and ownership (Steam, Switch, PS5). Kept separate from status.
+    public var platformCopies: [StorePlatform: PlatformCopy]
 
     public init(
         statusID: String = "backlog",
@@ -390,7 +494,8 @@ public struct PersonalData: Hashable, Codable, Sendable {
         installedDeviceIDs: [String] = [],
         setupPreference: SetupPreference? = nil,
         playNowOverride: PlayNowProfile? = nil,
-        playNowExcluded: Bool = false
+        playNowExcluded: Bool = false,
+        platformCopies: [StorePlatform: PlatformCopy] = [:]
     ) {
         self.statusID = statusID
         self.rating = rating
@@ -405,6 +510,7 @@ public struct PersonalData: Hashable, Codable, Sendable {
         self.setupPreference = setupPreference
         self.playNowOverride = playNowOverride
         self.playNowExcluded = playNowExcluded
+        self.platformCopies = platformCopies
     }
 
     public init(from decoder: Decoder) throws {
@@ -422,6 +528,7 @@ public struct PersonalData: Hashable, Codable, Sendable {
         setupPreference = try c.decodeIfPresent(SetupPreference.self, forKey: .setupPreference)
         playNowOverride = try c.decodeIfPresent(PlayNowProfile.self, forKey: .playNowOverride)
         playNowExcluded = try c.decodeIfPresent(Bool.self, forKey: .playNowExcluded) ?? false
+        platformCopies = try c.decodeIfPresent([StorePlatform: PlatformCopy].self, forKey: .platformCopies) ?? [:]
     }
 }
 
@@ -500,7 +607,12 @@ public struct Game: Identifiable, Hashable, Codable, Sendable {
     }
 
     public var playtimeMinutes: Int {
-        steam?.playtimeMinutes ?? 0
+        let steamMinutes = steam?.playtimeMinutes ?? 0
+        let nonSteamMinutes = personal.platformCopies
+            .filter { $0.key != .steam }
+            .compactMap(\.value.playtimeMinutes)
+            .reduce(0, +)
+        return steamMinutes + nonSteamMinutes
     }
 
     public var formattedPlaytime: String {
@@ -539,6 +651,49 @@ public struct Game: Identifiable, Hashable, Codable, Sendable {
             set.insert(active)
         }
         return set
+    }
+
+    /// Effective platform state (`.owned`, `.available`, or `nil`).
+    /// Falls back to Steam metadata for legacy records that predate `platformCopies`.
+    public func platformAccess(for platform: StorePlatform) -> PlatformAccessState? {
+        if let copy = personal.platformCopies[platform] {
+            return copy.state
+        }
+        if platform == .steam, steam != nil {
+            return isWishlisted ? .available : .owned
+        }
+        return nil
+    }
+
+    public func platformCopy(for platform: StorePlatform) -> PlatformCopy? {
+        if let copy = personal.platformCopies[platform] {
+            return copy
+        }
+        if platform == .steam, let steam {
+            return PlatformCopy(
+                state: isWishlisted ? .available : .owned,
+                format: isWishlisted ? nil : .digital,
+                source: .steamSync,
+                externalID: String(steam.appID),
+                playtimeMinutes: steam.playtimeMinutes > 0 ? steam.playtimeMinutes : nil
+            )
+        }
+        return nil
+    }
+
+    /// Platforms where the user owns a copy, in canonical order.
+    public var ownedPlatforms: [StorePlatform] {
+        StorePlatform.allCases.filter { platformAccess(for: $0) == .owned }
+    }
+
+    /// Platforms where the game is available (including owned platforms).
+    public var availablePlatforms: [StorePlatform] {
+        StorePlatform.allCases.filter { platformAccess(for: $0) != nil }
+    }
+
+    /// Platforms where the game is available to buy/play, but not yet owned.
+    public var availableNotOwnedPlatforms: [StorePlatform] {
+        StorePlatform.allCases.filter { platformAccess(for: $0) == .available }
     }
 }
 
