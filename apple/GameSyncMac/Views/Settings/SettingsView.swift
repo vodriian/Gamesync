@@ -138,17 +138,75 @@ private struct GeneralSettingsTab: View {
 }
 
 private struct SyncSettingsTab: View {
-    let store: AppStore
+    @Bindable var store: AppStore
 
     var body: some View {
         Form {
-            Section("iCloud") {
-                LabeledContent("Engine", value: "CloudKit (CKSyncEngine — Batch 5)")
-                LabeledContent("API Keys", value: "iCloud Keychain")
+            Section("iCloud Sync") {
+                Toggle("Sync personal library via iCloud", isOn: $store.iCloudSyncEnabled)
+
+                LabeledContent("Status") {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(store.cloudSyncAvailability.isLive ? .green : .orange)
+                            .frame(width: 7, height: 7)
+                        Text(store.cloudSyncAvailability.statusLabel)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 LabeledContent("Pending local edits", value: "\(store.dirtyPersonalCount)")
-                Text("Personal edits, statuses, collections, board order, and AI profiles are already tracked in SQLite for incremental iCloud sync. Steam metadata and covers stay device-local.")
+
+                if let lastSync = store.lastCloudSyncAt {
+                    LabeledContent("Last synced") {
+                        Text(lastSync, style: .relative)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let error = store.cloudSyncError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+
+                HStack {
+                    Button("Sync iCloud Now") {
+                        store.syncICloudNow()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!store.cloudSyncAvailability.isLive || store.isSyncingCloud)
+
+                    if !store.conflicts.isEmpty {
+                        Button("Review Conflicts (\(store.conflicts.count))") {
+                            store.showConflictReview = true
+                        }
+                    }
+
+                    Spacer()
+
+                    #if DEBUG
+                    Button("Test Conflict Review") {
+                        store.simulateSampleConflict()
+                    }
+                    .controlSize(.small)
+                    #endif
+                }
+            }
+
+            Section("API Keys") {
+                Toggle("Sync API keys with iCloud Keychain", isOn: $store.syncAPIKeysViaICloud)
+                Text("Personal edits, statuses, collections, devices, and AI profiles sync privately via CloudKit (CKSyncEngine). Steam metadata and covers stay device-local.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            if !store.cloudSyncAvailability.isLive {
+                Section("Enable Live iCloud Sync") {
+                    Text("Open apple/GameSync.xcodeproj in Xcode, pick your Apple Developer Team in Signing & Capabilities, and add iCloud (CloudKit) + Keychain Sharing using GameSyncMac.entitlements.template.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)

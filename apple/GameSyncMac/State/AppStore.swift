@@ -162,14 +162,31 @@ final class AppStore {
     var aiLocalEndpoint = "http://localhost:11434" {
         didSet { persistPreferencesIfReady() }
     }
+    var iCloudSyncEnabled = true {
+        didSet {
+            persistPreferencesIfReady()
+            if !isHydrating {
+                configureCloudSync()
+            }
+        }
+    }
+    var syncAPIKeysViaICloud = false {
+        didSet { persistPreferencesIfReady() }
+    }
 
     // Overlays & background status
     var showQuickOpen = false
     var showAddGameSheet = false
+    var showConflictReview = false
     var isSyncingSteam = false
     var lastSteamSyncMessage: String?
     var isAnalyzingAI = false
     var aiProgressMessage: String?
+    var isSyncingCloud = false
+    var cloudSyncAvailability: CloudSyncAvailability = .unsignedLocalBuild
+    var lastCloudSyncAt: Date?
+    var cloudSyncError: String?
+    var conflicts: [SyncConflict] = []
     var installedSteamAppIDs: Set<Int> = []
     var toasts: [ToastItem] = []
 
@@ -182,6 +199,7 @@ final class AppStore {
     var detectedLegacyLibraryURL: URL?
 
     @ObservationIgnored private var database: LibraryDatabase?
+    @ObservationIgnored private var cloudCoordinator: CloudKitSyncCoordinator?
     @ObservationIgnored private var isHydrating = true
     @ObservationIgnored private var steamSyncTask: Task<Void, Never>?
     @ObservationIgnored private var aiAnalysisTask: Task<Void, Never>?
@@ -202,6 +220,7 @@ final class AppStore {
 
             let snapshot = try db.loadSnapshot()
             apply(snapshot: snapshot)
+            self.conflicts = (try? db.loadConflicts()) ?? []
         } catch {
             // Fall back to in-memory demo so the app still opens cleanly and reports the error.
             if let demo = try? DemoLibrary.load() {
@@ -215,6 +234,7 @@ final class AppStore {
 
         self.isHydrating = false
         self.installedSteamAppIDs = LocalSteamService.installedAppIDs()
+        configureCloudSync()
     }
 
     var databaseFileURL: URL {
@@ -770,14 +790,153 @@ final class AppStore {
     }
 
     func readSecret(_ key: SecretKey) -> String {
-        (try? KeychainStore.read(key)) ?? ""
+        let syncKeys = syncAPIKeysViaICloud && cloudSyncAvailability.isLive
+        return (try? KeychainStore.read(key, synchronizable: syncKeys)) ?? ""
     }
 
     func saveSecret(_ value: String, for key: SecretKey) {
+        let syncKeys = syncAPIKeysViaICloud && cloudSyncAvailability.isLive
         do {
-            try KeychainStore.save(value, for: key)
+            try KeychainStore.save(value, for: key, synchronizable: syncKeys)
         } catch {
             pushToast(kind: .warning, title: "Keychain save failed", detail: error.localizedDescription)
+        }
+    }
+
+    // MARK: - iCloud Sync & Conflict Resolution
+
+    func configureCloudSync() {
+        let dbPath = AppStoragePaths.databaseURL.path
+        if cloudCoordinator == nil {
+            cloudCoordinator = CloudKitSyncCoordinator(databasePath: dbPath) { [weak self] update in
+                Task { @MainActor in
+                    self?.handleCloudSyncUpdate(update)
+                }
+            }
+        }
+        cloudCoordinator?.start(enabled: iCloudSyncEnabled)
+        cloudSyncAvailability = cloudCoordinator?.availability ?? .unsignedLocalBuild
+    }
+
+    func syncICloudNow() {
+        guard let coordinator = cloudCoordinator, cloudSyncAvailability.isLive else {
+            pushToast(
+                kind: .info,
+                title: "iCloud requires Apple Developer signing",
+                detail: "Select your team in Xcode Signing & Capabilities to enable live CloudKit sync."
+            )
+            return
+        }
+        guard !isSyncingCloud else { return }
+        isSyncingCloud = true
+        cloudSyncError = nil
+
+        Task {
+            await coordinator.syncNow()
+            isSyncingCloud = false
+        }
+    }
+
+    func resolveConflict(_ conflict: SyncConflict, choice: ConflictResolutionChoice) {
+        if let idx = games.firstIndex(where: { $0.id == conflict.gameID }) {
+            let resolved = SyncConflictEngine.resolve(
+                conflict: conflict,
+                choice: choice,
+                applyingTo: games[idx].personal
+            )
+            games[idx].personal = resolved
+            persistGame(games[idx])
+        }
+        do {
+            try database?.deleteConflict(id: conflict.id)
+        } catch {
+            pushToast(kind: .warning, title: "Could not clear conflict", detail: error.localizedDescription)
+        }
+        conflicts.removeAll { $0.id == conflict.id }
+        if conflicts.isEmpty {
+            pushToast(title: "All sync conflicts resolved")
+        }
+    }
+
+    func resolveAllConflicts(choice: ConflictResolutionChoice) {
+        let pending = conflicts
+        for conflict in pending {
+            if let idx = games.firstIndex(where: { $0.id == conflict.gameID }) {
+                games[idx].personal = SyncConflictEngine.resolve(
+                    conflict: conflict,
+                    choice: choice,
+                    applyingTo: games[idx].personal
+                )
+                persistGame(games[idx])
+            }
+        }
+        try? database?.deleteAllConflicts()
+        conflicts.removeAll()
+        pushToast(
+            title: choice == .keepLocal ? "Kept all local values" : "Applied all iCloud values",
+            detail: "\(pending.count) conflicts resolved"
+        )
+    }
+
+    /// Creates two sample concurrent conflicts on the first owned game so the user can test
+    /// the Conflict Review workflow even on an unsigned local build.
+    func simulateSampleConflict() {
+        guard let target = games.first(where: { !$0.personal.hidden && !$0.isWishlisted }) else { return }
+        var remote = target.personal
+        remote.statusID = (target.personal.statusID == "completed") ? "playing" : "completed"
+        remote.notes = target.personal.notes.isEmpty
+            ? "Finished boss fight on iPhone couch session."
+            : target.personal.notes + " (edited on iPhone)"
+
+        let fakeBase = PersonalData(
+            statusID: "backlog",
+            rating: target.personal.rating,
+            favorite: target.personal.favorite,
+            hidden: target.personal.hidden,
+            tags: target.personal.tags,
+            notes: "Earlier synced note",
+            collectionIDs: target.personal.collectionIDs,
+            boardOrder: target.personal.boardOrder,
+            activeDeviceID: target.personal.activeDeviceID,
+            installedDeviceIDs: target.personal.installedDeviceIDs,
+            setupPreference: target.personal.setupPreference,
+            playNowOverride: target.personal.playNowOverride,
+            playNowExcluded: target.personal.playNowExcluded
+        )
+
+        let merge = SyncConflictEngine.merge(
+            gameID: target.id,
+            gameTitle: target.title,
+            local: target.personal,
+            remote: remote,
+            baseline: fakeBase,
+            definitions: definitions
+        )
+        guard !merge.conflicts.isEmpty else { return }
+        try? database?.upsertConflicts(merge.conflicts)
+        conflicts = (try? database?.loadConflicts()) ?? merge.conflicts
+        showConflictReview = true
+    }
+
+    private func handleCloudSyncUpdate(_ update: CloudSyncUpdate) {
+        lastCloudSyncAt = update.syncedAt
+        cloudSyncError = update.errorMessage
+        if let error = update.errorMessage {
+            pushToast(kind: .warning, title: "iCloud sync issue", detail: error)
+            return
+        }
+        if update.appliedRemoteGames > 0 || update.newConflicts > 0,
+           let db = database,
+           let snapshot = try? db.loadSnapshot() {
+            isHydrating = true
+            apply(snapshot: snapshot)
+            isHydrating = false
+            conflicts = (try? db.loadConflicts()) ?? []
+            if update.newConflicts > 0 {
+                pushToast(kind: .warning, title: "\(conflicts.count) sync conflicts to review")
+            } else {
+                pushToast(kind: .info, title: "Updated from iCloud", detail: "\(update.appliedRemoteGames) games")
+            }
         }
     }
 
@@ -1107,6 +1266,8 @@ final class AppStore {
         self.aiProviderID = snapshot.preferences.aiProviderID
         self.aiModel = snapshot.preferences.aiModel
         self.aiLocalEndpoint = snapshot.preferences.aiLocalEndpoint
+        self.iCloudSyncEnabled = snapshot.preferences.iCloudSyncEnabled
+        self.syncAPIKeysViaICloud = snapshot.preferences.syncAPIKeysViaICloud
     }
 
     @discardableResult
@@ -1201,6 +1362,7 @@ final class AppStore {
     private func persistGame(_ game: Game) {
         do {
             try database?.upsertGame(game, markPersonalDirty: true)
+            cloudCoordinator?.schedulePushForDirtyRecords()
         } catch {
             pushToast(kind: .warning, title: "Could not save edit", detail: error.localizedDescription)
         }
@@ -1209,6 +1371,7 @@ final class AppStore {
     private func persistDefinitions() {
         do {
             try database?.saveDefinitions(definitions)
+            cloudCoordinator?.schedulePushForDirtyRecords()
         } catch {
             pushToast(kind: .warning, title: "Could not save definitions", detail: error.localizedDescription)
         }
@@ -1230,7 +1393,9 @@ final class AppStore {
             storeCountry: storeCountry,
             aiProviderID: aiProviderID,
             aiModel: aiModel,
-            aiLocalEndpoint: aiLocalEndpoint
+            aiLocalEndpoint: aiLocalEndpoint,
+            iCloudSyncEnabled: iCloudSyncEnabled,
+            syncAPIKeysViaICloud: syncAPIKeysViaICloud
         )
         do {
             try database?.savePreferences(prefs)

@@ -204,6 +204,21 @@ struct SidebarView: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
 
+            if !store.conflicts.isEmpty {
+                Button {
+                    store.showConflictReview = true
+                } label: {
+                    Text("\(store.conflicts.count) to review")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(.orange.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Review iCloud sync conflicts")
+            }
+
             Spacer()
 
             SyncSpinButton(isSyncing: store.isSyncingSteam, reduceMotion: store.reduceMotionOverride) {

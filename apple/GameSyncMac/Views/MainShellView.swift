@@ -36,6 +36,9 @@ struct MainShellView: View {
         .sheet(isPresented: $store.showAddGameSheet) {
             AddGameSheet(store: store)
         }
+        .sheet(isPresented: $store.showConflictReview) {
+            ConflictReviewSheet(store: store)
+        }
     }
 
     @ViewBuilder

@@ -18,6 +18,8 @@ public struct DevicePreferences: Hashable, Codable, Sendable {
     public var aiProviderID: String
     public var aiModel: String
     public var aiLocalEndpoint: String
+    public var iCloudSyncEnabled: Bool
+    public var syncAPIKeysViaICloud: Bool
 
     public init(
         sort: SortField = .title,
@@ -33,7 +35,9 @@ public struct DevicePreferences: Hashable, Codable, Sendable {
         storeCountry: String = "US",
         aiProviderID: String = "openai",
         aiModel: String = "gpt-4o-mini",
-        aiLocalEndpoint: String = "http://localhost:11434"
+        aiLocalEndpoint: String = "http://localhost:11434",
+        iCloudSyncEnabled: Bool = true,
+        syncAPIKeysViaICloud: Bool = false
     ) {
         self.sort = sort
         self.sortDescending = sortDescending
@@ -49,6 +53,8 @@ public struct DevicePreferences: Hashable, Codable, Sendable {
         self.aiProviderID = aiProviderID
         self.aiModel = aiModel
         self.aiLocalEndpoint = aiLocalEndpoint
+        self.iCloudSyncEnabled = iCloudSyncEnabled
+        self.syncAPIKeysViaICloud = syncAPIKeysViaICloud
     }
 
     public init(from decoder: Decoder) throws {
@@ -67,6 +73,8 @@ public struct DevicePreferences: Hashable, Codable, Sendable {
         aiProviderID = try c.decodeIfPresent(String.self, forKey: .aiProviderID) ?? "openai"
         aiModel = try c.decodeIfPresent(String.self, forKey: .aiModel) ?? "gpt-4o-mini"
         aiLocalEndpoint = try c.decodeIfPresent(String.self, forKey: .aiLocalEndpoint) ?? "http://localhost:11434"
+        iCloudSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .iCloudSyncEnabled) ?? true
+        syncAPIKeysViaICloud = try c.decodeIfPresent(Bool.self, forKey: .syncAPIKeysViaICloud) ?? false
     }
 }
 
@@ -110,7 +118,7 @@ public enum LibraryDatabaseError: Error, LocalizedError, Sendable {
 /// `personal_dirty` so Batch 5's CKSyncEngine can push incremental changes.
 public final class LibraryDatabase {
     private static let transientDestructor = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-    private static let currentSchemaVersion: Int32 = 2
+    private static let currentSchemaVersion: Int32 = 3
 
     private var db: OpaquePointer?
     private let encoder = JSONEncoder()
@@ -208,6 +216,27 @@ public final class LibraryDatabase {
                     """)
             }
 
+            if version < 3 {
+                try execute("ALTER TABLE games ADD COLUMN sync_baseline_json TEXT;")
+
+                try execute("""
+                    CREATE TABLE IF NOT EXISTS sync_conflicts (
+                        id TEXT PRIMARY KEY,
+                        game_id TEXT NOT NULL,
+                        field TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        detected_at REAL NOT NULL
+                    );
+                    """)
+
+                try execute("""
+                    CREATE TABLE IF NOT EXISTS sync_engine_state (
+                        key TEXT PRIMARY KEY,
+                        data BLOB NOT NULL
+                    );
+                    """)
+            }
+
             try execute("PRAGMA user_version = \(Self.currentSchemaVersion);")
         }
     }
@@ -251,6 +280,121 @@ public final class LibraryDatabase {
             }
         }
         return ids
+    }
+
+    public func dirtyPersonalGames() throws -> [Game] {
+        let dirtyIDs = Set(try dirtyPersonalGameIDs())
+        guard !dirtyIDs.isEmpty else { return [] }
+        return try loadGames().filter { dirtyIDs.contains($0.id) }
+    }
+
+    public func loadSyncBaseline(gameID: UUID) throws -> PersonalData? {
+        let stmt = try prepare("SELECT sync_baseline_json FROM games WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, gameID.uuidString)
+        if sqlite3_step(stmt) == SQLITE_ROW, let text = columnText(stmt, 0) {
+            return try decodeJSON(PersonalData.self, from: text)
+        }
+        return nil
+    }
+
+    /// Marks the given games synced and records their current `PersonalData` as the new 3-way baseline.
+    public func markGamesSynced(_ games: [Game]) throws {
+        guard !games.isEmpty else { return }
+        try inTransaction {
+            let stmt = try prepare("UPDATE games SET personal_dirty = 0, sync_baseline_json = ? WHERE id = ?;")
+            defer { sqlite3_finalize(stmt) }
+            for game in games {
+                sqlite3_reset(stmt)
+                sqlite3_clear_bindings(stmt)
+                bindText(stmt, 1, try encodeJSON(game.personal))
+                bindText(stmt, 2, game.id.uuidString)
+                try stepDone(stmt)
+            }
+        }
+    }
+
+    public func loadConflicts() throws -> [SyncConflict] {
+        let stmt = try prepare("SELECT payload_json FROM sync_conflicts ORDER BY detected_at ASC;")
+        defer { sqlite3_finalize(stmt) }
+        var result: [SyncConflict] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let text = columnText(stmt, 0) {
+                result.append(try decodeJSON(SyncConflict.self, from: text))
+            }
+        }
+        return result
+    }
+
+    public func upsertConflicts(_ conflicts: [SyncConflict]) throws {
+        guard !conflicts.isEmpty else { return }
+        try inTransaction {
+            let deleteExisting = try prepare("DELETE FROM sync_conflicts WHERE game_id = ? AND field = ?;")
+            let insertStmt = try prepare("""
+                INSERT INTO sync_conflicts (id, game_id, field, payload_json, detected_at)
+                VALUES (?, ?, ?, ?, ?);
+                """)
+            defer {
+                sqlite3_finalize(deleteExisting)
+                sqlite3_finalize(insertStmt)
+            }
+            for conflict in conflicts {
+                sqlite3_reset(deleteExisting)
+                sqlite3_clear_bindings(deleteExisting)
+                bindText(deleteExisting, 1, conflict.gameID.uuidString)
+                bindText(deleteExisting, 2, conflict.field.rawValue)
+                try stepDone(deleteExisting)
+
+                sqlite3_reset(insertStmt)
+                sqlite3_clear_bindings(insertStmt)
+                bindText(insertStmt, 1, conflict.id.uuidString)
+                bindText(insertStmt, 2, conflict.gameID.uuidString)
+                bindText(insertStmt, 3, conflict.field.rawValue)
+                bindText(insertStmt, 4, try encodeJSON(conflict))
+                sqlite3_bind_double(insertStmt, 5, conflict.detectedAt.timeIntervalSince1970)
+                try stepDone(insertStmt)
+            }
+        }
+    }
+
+    public func deleteConflict(id: UUID) throws {
+        let stmt = try prepare("DELETE FROM sync_conflicts WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, id.uuidString)
+        try stepDone(stmt)
+    }
+
+    public func deleteAllConflicts() throws {
+        try execute("DELETE FROM sync_conflicts;")
+    }
+
+    public func loadSyncEngineStateData() throws -> Data? {
+        let stmt = try prepare("SELECT data FROM sync_engine_state WHERE key = 'ck_state';")
+        defer { sqlite3_finalize(stmt) }
+        if sqlite3_step(stmt) == SQLITE_ROW,
+           let bytes = sqlite3_column_blob(stmt, 0) {
+            let count = Int(sqlite3_column_bytes(stmt, 0))
+            return Data(bytes: bytes, count: count)
+        }
+        return nil
+    }
+
+    public func saveSyncEngineStateData(_ data: Data) throws {
+        try inTransaction {
+            let stmt = try prepare("""
+                INSERT INTO sync_engine_state (key, data) VALUES ('ck_state', ?)
+                ON CONFLICT(key) DO UPDATE SET data = excluded.data;
+                """)
+            defer { sqlite3_finalize(stmt) }
+            _ = data.withUnsafeBytes { rawBuffer in
+                sqlite3_bind_blob(stmt, 1, rawBuffer.baseAddress, Int32(rawBuffer.count), Self.transientDestructor)
+            }
+            try stepDone(stmt)
+        }
+    }
+
+    public func clearSyncEngineState() throws {
+        try execute("DELETE FROM sync_engine_state;")
     }
 
     // MARK: - Writes
