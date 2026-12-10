@@ -31,7 +31,7 @@ struct HomeView: View {
             .padding(.vertical, 28)
         }
         .toolbar {
-            ToolbarItem(placement: .navigation) {
+            ToolbarTitleItem {
                 Text("Home")
                     .font(.system(size: 14, weight: .semibold))
             }

@@ -33,7 +33,7 @@ struct LibraryContainerView: View {
         }
         .searchable(text: $store.filter.searchText, placement: .toolbar, prompt: "Search \(store.title(for: scope).lowercased())")
         .toolbar {
-            ToolbarItem(placement: .navigation) {
+            ToolbarTitleItem {
                 HStack(spacing: 8) {
                     Text(store.title(for: scope))
                         .font(.system(size: 14, weight: .semibold))

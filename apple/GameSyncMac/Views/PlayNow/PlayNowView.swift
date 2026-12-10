@@ -48,7 +48,7 @@ struct PlayNowView: View {
             .padding(.vertical, 26)
         }
         .toolbar {
-            ToolbarItem(placement: .navigation) {
+            ToolbarTitleItem {
                 Text("Play now")
                     .font(.system(size: 14, weight: .semibold))
             }

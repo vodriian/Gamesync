@@ -1,0 +1,241 @@
+import GameSyncCore
+import SwiftUI
+
+struct IOSSettingsView: View {
+    @Bindable var store: IOSAppStore
+    @State private var steamAPIKey = ""
+    @State private var newDeviceName = ""
+    @State private var confirmReset = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("iCloud Sync") {
+                    Toggle("Sync personal library", isOn: $store.iCloudSyncEnabled)
+                    LabeledContent("Status", value: store.cloudSyncAvailability.statusLabel)
+                    LabeledContent("Pending local edits", value: "\(store.dirtyPersonalCount)")
+                    Toggle("Sync API keys with iCloud Keychain", isOn: $store.syncAPIKeysViaICloud)
+
+                    if !store.conflicts.isEmpty {
+                        Button("Review Conflicts (\(store.conflicts.count))") {
+                            store.showConflictReview = true
+                        }
+                    }
+
+                    #if DEBUG
+                    Button("Test Conflict Review") {
+                        store.simulateSampleConflict()
+                    }
+                    #endif
+                }
+
+                Section("Devices") {
+                    ForEach(store.definitions.devices) { device in
+                        Label(device.name, systemImage: device.symbolName)
+                    }
+                    .onDelete { offsets in
+                        for idx in offsets {
+                            store.removeDevice(id: store.definitions.devices[idx].id)
+                        }
+                    }
+
+                    HStack {
+                        TextField("Add device (e.g. ROG Ally)", text: $newDeviceName)
+                        Button("Add") {
+                            store.addDevice(named: newDeviceName)
+                            newDeviceName = ""
+                        }
+                        .disabled(newDeviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+
+                Section("Steam") {
+                    TextField("SteamID64 or profile URL", text: $store.steamAccountInput)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("Steam Web API Key", text: $steamAPIKey)
+                        .onChange(of: steamAPIKey) { _, val in
+                            store.saveSecret(val, for: .steamAPIKey)
+                        }
+                    Button {
+                        store.syncSteamNow()
+                    } label: {
+                        HStack {
+                            Text(store.isSyncingSteam ? "Syncing Steam…" : "Sync Steam Now")
+                            Spacer()
+                            if store.isSyncingSteam { ProgressView() }
+                        }
+                    }
+                    .disabled(store.isSyncingSteam)
+                }
+
+                Section("Appearance") {
+                    Picker("Theme", selection: $store.appearanceMode) {
+                        ForEach(IOSAppearanceMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Toggle("Reduce card tilt & shimmer", isOn: $store.reduceMotionOverride)
+                }
+
+                Section("Sample Data") {
+                    Button("Reset to Sample Library", role: .destructive) {
+                        confirmReset = true
+                    }
+                }
+            }
+            .navigationTitle("Settings")
+            .onAppear {
+                steamAPIKey = store.readSecret(.steamAPIKey)
+            }
+            .confirmationDialog("Reset to Sample Library?", isPresented: $confirmReset) {
+                Button("Reset", role: .destructive) { store.resetToSampleLibrary() }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+    }
+}
+
+struct IOSAddGameSheet: View {
+    let store: IOSAppStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var steamInput = ""
+    @State private var title = ""
+    @State private var summary = ""
+    @State private var statusID = "backlog"
+    @State private var deviceID: String?
+    @State private var isFetching = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Add from Steam (Optional)") {
+                    TextField("Steam Store URL or App ID", text: $steamInput)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button {
+                        fetchAndAddSteam()
+                    } label: {
+                        HStack {
+                            Text("Fetch & Add from Steam")
+                            Spacer()
+                            if isFetching { ProgressView() }
+                        }
+                    }
+                    .disabled(steamInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isFetching)
+
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                Section("Or Add Manually") {
+                    TextField("Title (e.g. Zelda, Astro Bot)", text: $title)
+                    TextField("Short description", text: $summary)
+                    Picker("Status", selection: $statusID) {
+                        ForEach(store.definitions.statuses) { status in
+                            Text(status.name).tag(status.id)
+                        }
+                    }
+                    Picker("Playing on", selection: $deviceID) {
+                        Text("None").tag(String?.none)
+                        ForEach(store.definitions.devices) { device in
+                            Text(device.name).tag(Optional(device.id))
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Add Game")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") {
+                        store.addManualGame(title: title, summary: summary, statusID: statusID, deviceID: deviceID)
+                        dismiss()
+                    }
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                statusID = store.definitions.defaultStatusID
+            }
+        }
+    }
+
+    private func fetchAndAddSteam() {
+        errorMessage = nil
+        isFetching = true
+        let input = steamInput
+        Task {
+            defer { isFetching = false }
+            do {
+                try await store.addFromSteam(input: input, statusID: statusID, deviceID: deviceID)
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct IOSConflictReviewSheet: View {
+    let store: IOSAppStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if store.conflicts.isEmpty {
+                    ContentUnavailableView("All resolved", systemImage: "checkmark.circle.fill")
+                } else {
+                    ForEach(store.conflicts) { conflict in
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("\(conflict.gameTitle) · \(conflict.field.label)")
+                                .font(.headline)
+                            LabeledContent("This Device", value: conflict.localSummary)
+                            LabeledContent("iCloud", value: conflict.remoteSummary)
+
+                            HStack(spacing: 8) {
+                                Button("Keep Local") {
+                                    store.resolveConflict(conflict, choice: .keepLocal)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button("Use iCloud") {
+                                    store.resolveConflict(conflict, choice: .useRemote)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                if conflict.field.supportsKeepBoth {
+                                    Button("Keep Both") {
+                                        store.resolveConflict(conflict, choice: .keepBoth)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            .navigationTitle("Sync Conflicts")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}

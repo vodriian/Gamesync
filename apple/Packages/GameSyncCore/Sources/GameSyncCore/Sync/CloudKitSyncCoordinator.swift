@@ -59,6 +59,10 @@ public enum CloudKitEntitlementChecker {
         }
         return nil
         #else
+        if let containerID = Bundle.main.object(forInfoDictionaryKey: "GameSyncICloudContainerID") as? String,
+           !containerID.isEmpty {
+            return containerID
+        }
         return nil
         #endif
     }
