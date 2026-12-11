@@ -104,6 +104,52 @@ public enum SyncConflictEngine {
         return "game:\(game.id.uuidString.lowercased())"
     }
 
+    /// Indexes games by `syncTargetKey` without crashing if two local entries share a Steam App ID.
+    /// Prefers Steam-owned entries, then higher playtime / richer personal metadata.
+    public static func indexGamesBySyncKey(_ games: [Game]) -> [String: Game] {
+        var map: [String: Game] = [:]
+        map.reserveCapacity(games.count)
+        for game in games {
+            let key = syncTargetKey(for: game)
+            if let existing = map[key] {
+                if shouldPrefer(game, over: existing) {
+                    map[key] = game
+                }
+            } else {
+                map[key] = game
+            }
+        }
+        return map
+    }
+
+    private static func shouldPrefer(_ candidate: Game, over current: Game) -> Bool {
+        let candidateOwnedSteam = candidate.platformAccess(for: .steam) == .owned
+        let currentOwnedSteam = current.platformAccess(for: .steam) == .owned
+        if candidateOwnedSteam != currentOwnedSteam {
+            return candidateOwnedSteam
+        }
+        if candidate.playtimeMinutes != current.playtimeMinutes {
+            return candidate.playtimeMinutes > current.playtimeMinutes
+        }
+        let candidateRichness = personalRichnessScore(candidate.personal)
+        let currentRichness = personalRichnessScore(current.personal)
+        if candidateRichness != currentRichness {
+            return candidateRichness > currentRichness
+        }
+        return candidate.id.uuidString < current.id.uuidString
+    }
+
+    private static func personalRichnessScore(_ personal: PersonalData) -> Int {
+        var score = 0
+        if personal.rating != nil { score += 2 }
+        if personal.favorite { score += 2 }
+        if !personal.notes.isEmpty { score += 2 }
+        if !personal.tags.isEmpty { score += 1 }
+        if !personal.collectionIDs.isEmpty { score += 1 }
+        if personal.statusID != "backlog" { score += 1 }
+        return score
+    }
+
     /// Merges `local` and `remote` against the last mutually synced `baseline`.
     /// - If only one side changed a field relative to `baseline`, that change wins cleanly.
     /// - If both sides changed the same field to different values (or `baseline` is nil and they differ),

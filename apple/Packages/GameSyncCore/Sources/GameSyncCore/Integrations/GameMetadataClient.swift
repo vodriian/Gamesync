@@ -91,17 +91,26 @@ public struct GameMetadataEnrichment: Hashable, Sendable {
     public let availablePlatforms: [StorePlatform]
     public let coverImageURL: String?
     public let discoveredSteamAppID: Int?
+    public let resolvedTitle: String?
+    public let priceText: String?
+    public let discountPercent: Int?
 
     public init(
         about: GameAboutMetadata,
         availablePlatforms: [StorePlatform] = [],
         coverImageURL: String? = nil,
-        discoveredSteamAppID: Int? = nil
+        discoveredSteamAppID: Int? = nil,
+        resolvedTitle: String? = nil,
+        priceText: String? = nil,
+        discountPercent: Int? = nil
     ) {
         self.about = about
         self.availablePlatforms = availablePlatforms
         self.coverImageURL = coverImageURL
         self.discoveredSteamAppID = discoveredSteamAppID
+        self.resolvedTitle = resolvedTitle
+        self.priceText = priceText
+        self.discountPercent = discountPercent
     }
 }
 
@@ -228,7 +237,10 @@ public struct GameMetadataClient: Sendable {
             about: result.about,
             availablePlatforms: unionPlatforms,
             coverImageURL: finalCover,
-            discoveredSteamAppID: result.discoveredSteamAppID ?? suggestion.steamAppID
+            discoveredSteamAppID: result.discoveredSteamAppID ?? suggestion.steamAppID,
+            resolvedTitle: result.resolvedTitle ?? suggestion.title,
+            priceText: result.priceText,
+            discountPercent: result.discountPercent
         )
         return result
     }
@@ -275,8 +287,32 @@ public struct GameMetadataClient: Sendable {
         var platforms: Set<StorePlatform> = []
         var coverURL: String?
         var discoveredAppID = existingSteamAppID
+        var resolvedTitle: String?
+        var priceText: String?
+        var discountPercent: Int?
         var sources: [String] = []
-        let queries = Self.fallbackQueries(for: title)
+
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isPlaceholderTitle = trimmedTitle.isEmpty || trimmedTitle.hasPrefix("Steam App ") || trimmedTitle.hasPrefix("App ")
+        let steamClient = SteamClient(session: session)
+
+        // When a Steam wishlist entry still has a placeholder title ("Steam App 388880"), resolve the real
+        // Steam title FIRST so IGDB, RAWG, and OpenCritic search by real game title instead of "Steam App ...".
+        var preloadedSteamDetails: SteamStoreDetails?
+        if let existingAppID = discoveredAppID, isPlaceholderTitle {
+            if let details = try? await steamClient.fetchStoreDetails(appID: existingAppID, country: country) {
+                preloadedSteamDetails = details
+            } else {
+                let browse = await steamClient.fetchStoreBrowseItems(appIDs: [existingAppID], country: country)
+                preloadedSteamDetails = browse[existingAppID]
+            }
+            if let resolved = preloadedSteamDetails?.title, !resolved.isEmpty {
+                resolvedTitle = resolved
+            }
+        }
+
+        let searchTitle = resolvedTitle ?? trimmedTitle
+        let queries = Self.fallbackQueries(for: searchTitle)
 
         // 1. Optional IGDB v4 (unlocks Switch/PS5 exclusives, YouTube trailers, and platform availability).
         if let clientID = igdbClientID?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -317,7 +353,6 @@ public struct GameMetadataClient: Sendable {
         }
 
         // 2. Zero-key Steam Store Search + AppDetails (works for all PC/multi-platform games).
-        let steamClient = SteamClient(session: session)
         let appID: Int?
         if let existing = discoveredAppID {
             appID = existing
@@ -333,7 +368,22 @@ public struct GameMetadataClient: Sendable {
             discoveredAppID = foundAppID
         }
 
-        if let appID, let details = try? await steamClient.fetchStoreDetails(appID: appID, country: country) {
+        var steamDetails = preloadedSteamDetails
+        if steamDetails == nil, let appID {
+            if let details = try? await steamClient.fetchStoreDetails(appID: appID, country: country) {
+                steamDetails = details
+            } else {
+                let browse = await steamClient.fetchStoreBrowseItems(appIDs: [appID], country: country)
+                steamDetails = browse[appID]
+            }
+        }
+
+        if let appID, let details = steamDetails {
+            if resolvedTitle == nil && !details.title.isEmpty {
+                resolvedTitle = details.title
+            }
+            priceText = details.priceText
+            discountPercent = details.discountPercent
             let steamAbout = GameAboutMetadata(
                 summary: details.shortDescription.isEmpty ? nil : details.shortDescription,
                 genres: details.genres,
@@ -350,7 +400,9 @@ public struct GameMetadataClient: Sendable {
             about = mergeAbout(primary: about, fallback: steamAbout)
             platforms.insert(.steam)
             if coverURL == nil {
-                coverURL = "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/\(appID)/library_600x900_2x.jpg"
+                coverURL = details.libraryCoverURL
+                    ?? details.headerImageURL
+                    ?? "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/\(appID)/library_600x900_2x.jpg"
             }
             sources.append("Steam")
         }
@@ -376,7 +428,10 @@ public struct GameMetadataClient: Sendable {
             about: about,
             availablePlatforms: StorePlatform.allCases.filter { platforms.contains($0) },
             coverImageURL: coverURL,
-            discoveredSteamAppID: discoveredAppID
+            discoveredSteamAppID: discoveredAppID,
+            resolvedTitle: resolvedTitle,
+            priceText: priceText,
+            discountPercent: discountPercent
         )
     }
 

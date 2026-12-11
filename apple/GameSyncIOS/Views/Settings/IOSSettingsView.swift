@@ -10,6 +10,7 @@ struct IOSSettingsView: View {
     @State private var newDeviceName = ""
     @State private var confirmReset = false
     @State private var confirmClearLibrary = false
+    @State private var showingDuplicatesSheet = false
 
     var body: some View {
         NavigationStack {
@@ -132,6 +133,25 @@ struct IOSSettingsView: View {
                         .disabled(missing == 0)
                     }
 
+                    let dupCount = store.duplicateGroups.count
+                    Button {
+                        if dupCount > 0 {
+                            showingDuplicatesSheet = true
+                        } else {
+                            store.showToast(title: "No duplicates found")
+                        }
+                    } label: {
+                        HStack {
+                            Label(dupCount > 0 ? "Review Duplicates" : "Find Duplicates", systemImage: "square.on.square")
+                            Spacer()
+                            if dupCount > 0 {
+                                Text("\(dupCount)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
+
                     SecureField("RAWG API Key", text: $rawgAPIKey)
                         .onChange(of: rawgAPIKey) { _, val in
                             store.saveSecret(val, for: .rawgAPIKey)
@@ -184,6 +204,9 @@ struct IOSSettingsView: View {
                 rawgAPIKey = store.readSecret(.rawgAPIKey)
                 igdbClientID = store.readSecret(.igdbClientID)
                 igdbClientSecret = store.readSecret(.igdbClientSecret)
+            }
+            .sheet(isPresented: $showingDuplicatesSheet) {
+                IOSDuplicatesSheet(store: store)
             }
             .confirmationDialog("Delete all games and start fresh?", isPresented: $confirmClearLibrary) {
                 Button("Delete All Games", role: .destructive) { store.clearLibrary() }
@@ -394,6 +417,73 @@ struct IOSConflictReviewSheet: View {
                 }
             }
             .navigationTitle("Sync Conflicts")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct IOSDuplicatesSheet: View {
+    @Bindable var store: IOSAppStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                let groups = store.duplicateGroups
+                if groups.isEmpty {
+                    ContentUnavailableView("No duplicates found", systemImage: "checkmark.circle.fill")
+                } else {
+                    ForEach(groups) { group in
+                        let primary = group.games.first!
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text(primary.title)
+                                    .font(.headline)
+                                Spacer()
+                                Text(group.reason.label)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            ForEach(group.games) { game in
+                                HStack(spacing: 8) {
+                                    Text(game.title)
+                                        .font(.subheadline)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    let platforms = game.isWishlisted ? game.availablePlatforms : game.ownedPlatforms
+                                    ForEach(platforms) { platform in
+                                        Image(systemName: platform.symbolName)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+
+                            HStack(spacing: 10) {
+                                Button("Keep Separate") {
+                                    store.dismissDuplicateGroup(group)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button("Merge") {
+                                    store.mergeDuplicateGroup(group, keeping: primary.id)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            .navigationTitle("Duplicates")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

@@ -48,6 +48,8 @@ public struct SteamStoreDetails: Hashable, Sendable {
     public let screenshotURLs: [String]
     public let videos: [GameMediaVideo]
     public let criticSummary: CriticReviewSummary?
+    public let headerImageURL: String?
+    public let libraryCoverURL: String?
 
     public init(
         appID: Int,
@@ -62,7 +64,9 @@ public struct SteamStoreDetails: Hashable, Sendable {
         publishers: [String] = [],
         screenshotURLs: [String] = [],
         videos: [GameMediaVideo] = [],
-        criticSummary: CriticReviewSummary? = nil
+        criticSummary: CriticReviewSummary? = nil,
+        headerImageURL: String? = nil,
+        libraryCoverURL: String? = nil
     ) {
         self.appID = appID
         self.title = title
@@ -77,6 +81,8 @@ public struct SteamStoreDetails: Hashable, Sendable {
         self.screenshotURLs = screenshotURLs
         self.videos = videos
         self.criticSummary = criticSummary
+        self.headerImageURL = headerImageURL
+        self.libraryCoverURL = libraryCoverURL
     }
 }
 
@@ -270,17 +276,141 @@ public struct SteamClient: Sendable {
             publishers: details.publishers ?? [],
             screenshotURLs: screenshots,
             videos: videos,
-            criticSummary: critic
+            criticSummary: critic,
+            headerImageURL: details.headerImage
         )
     }
 
+    /// Batch-resolves titles, hashed cover URLs, short descriptions, and regional prices for up to 50 Steam App IDs
+    /// per call using Valve's public `IStoreBrowseService/GetItems/v1` endpoint (no API key required).
+    public func fetchStoreBrowseItems(appIDs: [Int], country: String = "US") async -> [Int: SteamStoreDetails] {
+        let uniqueIDs = Array(Set(appIDs)).sorted()
+        guard !uniqueIDs.isEmpty else { return [:] }
+
+        var results: [Int: SteamStoreDetails] = [:]
+        let batchSize = 50
+        var offset = 0
+        while offset < uniqueIDs.count {
+            if Task.isCancelled { break }
+            let slice = Array(uniqueIDs[offset..<min(offset + batchSize, uniqueIDs.count)])
+            offset += batchSize
+
+            let payload: [String: Any] = [
+                "ids": slice.map { ["appid": $0] },
+                "context": [
+                    "language": "english",
+                    "country_code": country.uppercased()
+                ],
+                "data_request": [
+                    "include_assets": true,
+                    "include_basic_info": true,
+                    "include_release": true,
+                    "include_screenshots": true
+                ]
+            ]
+
+            guard let jsonData = try? JSONSerialization.data(withJSONObject: payload),
+                  let jsonString = String(data: jsonData, encoding: .utf8) else { continue }
+
+            var components = URLComponents(string: "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/")!
+            components.queryItems = [URLQueryItem(name: "input_json", value: jsonString)]
+            guard let url = components.url,
+                  let data = try? await fetchData(from: url),
+                  let parsed = Self.parseStoreBrowseResponse(data) else { continue }
+
+            for (appID, details) in parsed {
+                results[appID] = details
+            }
+        }
+        return results
+    }
+
+    static func parseStoreBrowseResponse(_ data: Data) -> [Int: SteamStoreDetails]? {
+        guard let decoded = try? JSONDecoder().decode(StoreBrowseResponse.self, from: data),
+              let items = decoded.response?.storeItems else { return nil }
+
+        var map: [Int: SteamStoreDetails] = [:]
+        for item in items {
+            guard let appID = item.appid,
+                  let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty else { continue }
+
+            let assetPrefix: String? = item.assets?.assetUrlFormat.map { format in
+                let trimmed = format.hasPrefix("http") ? format : "https://shared.fastly.steamstatic.com/store_item_assets/\(format)"
+                return trimmed
+            }
+            func resolveAsset(_ filename: String?) -> String? {
+                guard let filename, !filename.isEmpty else { return nil }
+                if filename.hasPrefix("http") { return filename }
+                if let assetPrefix, assetPrefix.contains("${FILENAME}") {
+                    return assetPrefix.replacingOccurrences(of: "${FILENAME}", with: filename)
+                }
+                return "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/\(appID)/\(filename)"
+            }
+
+            let libraryCover = resolveAsset(item.assets?.libraryCapsule2x) ?? resolveAsset(item.assets?.libraryCapsule)
+            let headerImage = resolveAsset(item.assets?.header) ?? resolveAsset(item.assets?.mainCapsule)
+
+            let priceText: String?
+            let discount: Int?
+            if item.isFree == true {
+                priceText = "Free"
+                discount = nil
+            } else if let option = item.bestPurchaseOption {
+                priceText = option.formattedFinalPrice
+                discount = (option.discountPct ?? 0) > 0 ? option.discountPct : nil
+            } else {
+                priceText = nil
+                discount = nil
+            }
+
+            let releaseYear: String? = item.release?.steamReleaseDate.flatMap { ts -> String? in
+                guard ts > 0 else { return nil }
+                let date = Date(timeIntervalSince1970: TimeInterval(ts))
+                let year = Calendar(identifier: .gregorian).component(.year, from: date)
+                return (1970...2100).contains(year) ? String(year) : nil
+            }
+
+            let screenshots = (item.screenshots?.allAgesScreenshots ?? []).prefix(8).compactMap { shot -> String? in
+                guard let filename = shot.filename, !filename.isEmpty else { return nil }
+                return filename.hasPrefix("http")
+                    ? filename
+                    : "https://shared.fastly.steamstatic.com/store_item_assets/\(filename)"
+            }
+
+            map[appID] = SteamStoreDetails(
+                appID: appID,
+                title: name,
+                shortDescription: item.basicInfo?.shortDescription ?? "",
+                genres: [],
+                releaseYear: releaseYear,
+                priceText: priceText,
+                discountPercent: discount,
+                developers: (item.basicInfo?.developers ?? []).compactMap(\.name),
+                publishers: (item.basicInfo?.publishers ?? []).compactMap(\.name),
+                screenshotURLs: screenshots,
+                headerImageURL: headerImage,
+                libraryCoverURL: libraryCover
+            )
+        }
+        return map
+    }
+
     /// Downloads the best available Steam vertical cover into `destinationURL`.
-    public func downloadCover(appID: Int, to destinationURL: URL) async -> Bool {
-        let candidates = [
+    public func downloadCover(appID: Int, to destinationURL: URL, fallbackURLs: [String] = []) async -> Bool {
+        var candidates: [String] = []
+        for url in fallbackURLs where !url.isEmpty && !candidates.contains(url) {
+            candidates.append(url)
+        }
+        let standard = [
             "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/\(appID)/library_600x900_2x.jpg",
             "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/\(appID)/library_600x900.jpg",
+            "https://cdn.akamai.steamstatic.com/steam/apps/\(appID)/library_600x900_2x.jpg",
             "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/\(appID)/header.jpg"
         ]
+        for url in standard where !candidates.contains(url) {
+            candidates.append(url)
+        }
 
         for rawURL in candidates {
             guard let url = URL(string: rawURL) else { continue }
@@ -472,7 +602,7 @@ public enum SteamLibraryMerger {
                     title: "Steam App \(item.appID)",
                     summary: "",
                     coverResource: nil,
-                    personal: PersonalData(statusID: "backlog", boardOrder: result.count),
+                    personal: PersonalData(statusID: "wishlist", boardOrder: result.count),
                     steam: SteamMetadata(
                         appID: item.appID,
                         wishlist: WishlistEntry(priority: item.priority, removed: false)
@@ -590,6 +720,7 @@ private struct StoreAppWrapper: Decodable {
 private struct StoreAppData: Decodable {
     let name: String
     let shortDescription: String?
+    let headerImage: String?
     let isFree: Bool?
     let genres: [StoreGenre]?
     let categories: [StoreGenre]?
@@ -604,10 +735,97 @@ private struct StoreAppData: Decodable {
     enum CodingKeys: String, CodingKey {
         case name, genres, categories, developers, publishers, screenshots, movies, metacritic
         case shortDescription = "short_description"
+        case headerImage = "header_image"
         case isFree = "is_free"
         case releaseDate = "release_date"
         case priceOverview = "price_overview"
     }
+}
+
+private struct StoreBrowseResponse: Decodable {
+    let response: Inner?
+    struct Inner: Decodable {
+        let storeItems: [StoreBrowseItem]?
+        enum CodingKeys: String, CodingKey {
+            case storeItems = "store_items"
+        }
+    }
+}
+
+private struct StoreBrowseItem: Decodable {
+    let appid: Int?
+    let name: String?
+    let isFree: Bool?
+    let assets: StoreBrowseAssets?
+    let basicInfo: StoreBrowseBasicInfo?
+    let release: StoreBrowseRelease?
+    let bestPurchaseOption: StoreBrowsePurchaseOption?
+    let screenshots: StoreBrowseScreenshots?
+
+    enum CodingKeys: String, CodingKey {
+        case appid, name, assets, release, screenshots
+        case isFree = "is_free"
+        case basicInfo = "basic_info"
+        case bestPurchaseOption = "best_purchase_option"
+    }
+}
+
+private struct StoreBrowseAssets: Decodable {
+    let assetUrlFormat: String?
+    let mainCapsule: String?
+    let header: String?
+    let libraryCapsule: String?
+    let libraryCapsule2x: String?
+
+    enum CodingKeys: String, CodingKey {
+        case header
+        case assetUrlFormat = "asset_url_format"
+        case mainCapsule = "main_capsule"
+        case libraryCapsule = "library_capsule"
+        case libraryCapsule2x = "library_capsule_2x"
+    }
+}
+
+private struct StoreBrowseBasicInfo: Decodable {
+    let shortDescription: String?
+    let developers: [StoreBrowseCreator]?
+    let publishers: [StoreBrowseCreator]?
+
+    enum CodingKeys: String, CodingKey {
+        case developers, publishers
+        case shortDescription = "short_description"
+    }
+}
+
+private struct StoreBrowseCreator: Decodable {
+    let name: String?
+}
+
+private struct StoreBrowseRelease: Decodable {
+    let steamReleaseDate: Int?
+    enum CodingKeys: String, CodingKey {
+        case steamReleaseDate = "steam_release_date"
+    }
+}
+
+private struct StoreBrowsePurchaseOption: Decodable {
+    let formattedFinalPrice: String?
+    let discountPct: Int?
+    enum CodingKeys: String, CodingKey {
+        case formattedFinalPrice = "formatted_final_price"
+        case discountPct = "discount_pct"
+    }
+}
+
+private struct StoreBrowseScreenshots: Decodable {
+    let allAgesScreenshots: [StoreBrowseShot]?
+    enum CodingKeys: String, CodingKey {
+        case allAgesScreenshots = "all_ages_screenshots"
+    }
+}
+
+private struct StoreBrowseShot: Decodable {
+    let filename: String?
 }
 
 private struct StoreScreenshot: Decodable {

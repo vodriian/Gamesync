@@ -397,4 +397,85 @@ struct MultiPlatformTests {
         #expect(groupIDs.contains("steam-deck"))
         #expect(groupIDs.contains("switch-2"))
     }
+
+    @Test("Duplicate finder catches edition variants and trademark spacing while ignoring distinct sequels")
+    func duplicateFinderAndMerger() throws {
+        let doomBase = Game(
+            title: "DOOM Eternal",
+            summary: "",
+            personal: PersonalData(
+                statusID: "backlog",
+                installedDeviceIDs: ["steam-deck"],
+                platformCopies: [.steam: PlatformCopy(state: .owned, source: .steamSync, playtimeMinutes: 12)]
+            ),
+            steam: SteamMetadata(appID: 782330, playtimeMinutes: 12)
+        )
+        let doomDeluxe = Game(
+            title: "DOOM® Eternal Deluxe Edition",
+            summary: "Rip and tear.",
+            coverResource: "local:doom.jpg",
+            personal: PersonalData(
+                statusID: "playing",
+                rating: 9,
+                favorite: true,
+                tags: ["FPS"],
+                notes: "Nightmare run",
+                installedDeviceIDs: ["ps5"],
+                platformCopies: [.ps5: PlatformCopy(state: .owned, source: .psnImport, playtimeMinutes: 5160)]
+            )
+        )
+        let doomDarkAges = Game(
+            title: "DOOM: The Dark Ages",
+            summary: "",
+            personal: PersonalData(
+                platformCopies: [.steam: PlatformCopy(state: .owned, source: .steamSync)]
+            )
+        )
+        let ace1 = Game(
+            title: "ACE COMBAT 7: SKIES UNKNOWN",
+            summary: "",
+            personal: PersonalData(
+                platformCopies: [.ps5: PlatformCopy(state: .owned, source: .psnImport, playtimeMinutes: 5)]
+            )
+        )
+        let ace2 = Game(
+            title: "ACE COMBAT™7: SKIES UNKNOWN",
+            summary: "",
+            personal: PersonalData(
+                platformCopies: [.steam: PlatformCopy(state: .owned, source: .steamSync, playtimeMinutes: 48)]
+            ),
+            steam: SteamMetadata(appID: 502500, playtimeMinutes: 48)
+        )
+
+        let groups = LibraryDuplicateEngine.findDuplicates(in: [doomBase, doomDeluxe, doomDarkAges, ace1, ace2])
+        #expect(groups.count == 2)
+
+        let aceGroup = try #require(groups.first { $0.games.contains { $0.id == ace1.id } })
+        #expect(aceGroup.reason == .exactTitle)
+        #expect(aceGroup.games.count == 2)
+        #expect(aceGroup.recommendedPrimaryID == ace1.id)
+
+        let doomGroup = try #require(groups.first { $0.games.contains { $0.id == doomBase.id } })
+        #expect(doomGroup.games.count == 2)
+        #expect(!doomGroup.games.contains { $0.id == doomDarkAges.id })
+        #expect(doomGroup.recommendedPrimaryID == doomBase.id)
+
+        let merged = LibraryDuplicateEngine.merge(primary: doomBase, duplicates: [doomDeluxe])
+        #expect(merged.removedGameIDs == [doomDeluxe.id])
+        #expect(merged.mergedGame.title == "DOOM Eternal")
+        #expect(merged.mergedGame.ownedPlatforms == [.steam, .ps5])
+        #expect(merged.mergedGame.personal.statusID == "playing")
+        #expect(merged.mergedGame.personal.rating == 9)
+        #expect(merged.mergedGame.personal.favorite)
+        #expect(merged.mergedGame.personal.tags == ["FPS"])
+        #expect(merged.mergedGame.coverResource == "local:doom.jpg")
+        #expect(merged.mergedGame.associatedDeviceIDs == Set(["steam-deck", "ps5"]))
+
+        // Dismissed groups stay hidden.
+        let afterDismiss = LibraryDuplicateEngine.findDuplicates(
+            in: [doomBase, doomDeluxe, doomDarkAges, ace1, ace2],
+            dismissedKeys: [doomGroup.id]
+        )
+        #expect(afterDismiss.count == 1)
+    }
 }

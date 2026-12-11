@@ -381,6 +381,32 @@ private struct PlatformsSettingsTab: View {
                         .disabled(store.gamesNeedingMetadataCount == 0)
                     }
                 }
+
+                Divider()
+
+                HStack {
+                    let dupCount = store.duplicateGroups.count
+                    Text(
+                        dupCount == 0
+                            ? "No duplicate games detected."
+                            : "\(dupCount) duplicate \(dupCount == 1 ? "group" : "groups") found across your platforms."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                    Spacer()
+
+                    if !store.definitions.dismissedDuplicateKeys.isEmpty {
+                        Button("Reset Ignored") {
+                            store.resetDismissedDuplicates()
+                        }
+                        .controlSize(.small)
+                    }
+
+                    Button(dupCount > 0 ? "Review Duplicates" : "Find Duplicates") {
+                        store.openDuplicatesReview()
+                    }
+                }
             }
 
             Section("Game Catalog & Search (RAWG / IGDB)") {

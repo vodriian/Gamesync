@@ -10,9 +10,12 @@ public enum TitleNormalizer {
     ]
 
     private static let editionSuffixes = [
-        "definitive edition", "complete edition", "director's cut", "directors cut",
-        "game of the year edition", "goty edition", "ultimate edition", "deluxe edition",
-        "standard edition", "special edition", "anniversary edition", "remastered"
+        "digital deluxe edition", "game of the year edition", "definitive edition",
+        "complete edition", "anniversary edition", "collectors edition", "collector's edition",
+        "director's cut", "directors cut", "ultimate edition", "deluxe edition",
+        "standard edition", "special edition", "gold edition", "royal edition",
+        "launch edition", "year one edition", "goty edition", "eternal collection",
+        "digital deluxe", "hd remaster", "remastered", "goty", "bundle"
     ]
 
     /// Strict canonical key used for automatic exact matching.
@@ -20,8 +23,9 @@ public enum TitleNormalizer {
         var s = title
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
             .lowercased()
+        // Replace trademark symbols with spaces so "ACE COMBAT™7" matches "ACE COMBAT 7".
         for symbol in ["™", "®", "©"] {
-            s = s.replacingOccurrences(of: symbol, with: "")
+            s = s.replacingOccurrences(of: symbol, with: " ")
         }
         s = s.trimmingCharacters(in: .whitespacesAndNewlines)
 

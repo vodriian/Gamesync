@@ -128,9 +128,13 @@ public final class CloudKitSyncCoordinator: NSObject, @unchecked Sendable {
               let db = try? LibraryDatabase(path: databasePath),
               let dirty = try? db.dirtyPersonalGames() else { return }
 
-        var pending: [CKSyncEngine.PendingRecordZoneChange] = dirty.map { game in
+        var seenKeys = Set<String>()
+        var pending: [CKSyncEngine.PendingRecordZoneChange] = []
+        for game in dirty {
             let key = SyncConflictEngine.syncTargetKey(for: game)
-            return .saveRecord(CKRecord.ID(recordName: key, zoneID: Self.zoneID))
+            if seenKeys.insert(key).inserted {
+                pending.append(.saveRecord(CKRecord.ID(recordName: key, zoneID: Self.zoneID)))
+            }
         }
         pending.append(.saveRecord(CKRecord.ID(recordName: "definitions", zoneID: Self.zoneID)))
         engine.state.add(pendingRecordZoneChanges: pending)
@@ -141,7 +145,12 @@ public final class CloudKitSyncCoordinator: NSObject, @unchecked Sendable {
         schedulePushForDirtyRecords()
         do {
             try await engine.fetchChanges()
-            try await engine.sendChanges()
+            do {
+                try await engine.sendChanges()
+            } catch let ckError as CKError where ckError.code == .partialFailure && !engine.state.pendingRecordZoneChanges.isEmpty {
+                // First pass captured serverRecord system fields (etags) for pre-existing records; retry once to update cleanly.
+                try await engine.sendChanges()
+            }
             onUpdate(CloudSyncUpdate(syncedAt: Date()))
         } catch {
             onUpdate(CloudSyncUpdate(syncedAt: Date(), errorMessage: error.localizedDescription))
@@ -188,13 +197,23 @@ extension CloudKitSyncCoordinator: CKSyncEngineDelegate {
         let pending = syncEngine.state.pendingRecordZoneChanges.filter { scope.contains($0) }
         guard !pending.isEmpty else { return nil }
 
-        let gamesByKey = Dictionary(
-            uniqueKeysWithValues: snapshot.games.map { (SyncConflictEngine.syncTargetKey(for: $0), $0) }
-        )
+        let gamesByKey = SyncConflictEngine.indexGamesBySyncKey(snapshot.games)
+        var systemFieldsByName: [String: Data] = [:]
+        for change in pending {
+            if case .saveRecord(let recordID) = change,
+               let data = try? db.loadCloudRecordSystemFields(recordName: recordID.recordName) {
+                systemFieldsByName[recordID.recordName] = data
+            }
+        }
+        let cachedSystemFields = systemFieldsByName
 
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { recordID in
             if recordID.recordName == "definitions" {
-                let record = CKRecord(recordType: Self.definitionsRecordType, recordID: recordID)
+                let record = Self.makeRecord(
+                    recordType: Self.definitionsRecordType,
+                    recordID: recordID,
+                    systemFieldsData: cachedSystemFields[recordID.recordName]
+                )
                 if let data = try? JSONEncoder().encode(snapshot.definitions) {
                     record["payload"] = data as CKRecordValue
                 }
@@ -202,7 +221,11 @@ extension CloudKitSyncCoordinator: CKSyncEngineDelegate {
             }
 
             guard let game = gamesByKey[recordID.recordName] else { return nil }
-            let record = CKRecord(recordType: Self.gameRecordType, recordID: recordID)
+            let record = Self.makeRecord(
+                recordType: Self.gameRecordType,
+                recordID: recordID,
+                systemFieldsData: cachedSystemFields[recordID.recordName]
+            )
             record["title"] = game.title as CKRecordValue
             record["gameID"] = game.id.uuidString as CKRecordValue
             if let personalData = try? JSONEncoder().encode(game.personal) {
@@ -216,25 +239,66 @@ extension CloudKitSyncCoordinator: CKSyncEngineDelegate {
         }
     }
 
+    // MARK: - CloudKit record system fields (preserves server etags so updates never fail as duplicate inserts)
+
+    private static func makeRecord(recordType: String, recordID: CKRecord.ID, systemFieldsData: Data?) -> CKRecord {
+        if let systemFieldsData,
+           let restored = Self.decodeRecord(from: systemFieldsData),
+           restored.recordID == recordID,
+           restored.recordType == recordType {
+            return restored
+        }
+        return CKRecord(recordType: recordType, recordID: recordID)
+    }
+
+    private static func encodeSystemFields(of record: CKRecord) -> Data {
+        let archiver = NSKeyedArchiver(requiringSecureCoding: true)
+        record.encodeSystemFields(with: archiver)
+        archiver.finishEncoding()
+        return archiver.encodedData
+    }
+
+    private static func decodeRecord(from data: Data) -> CKRecord? {
+        guard let unarchiver = try? NSKeyedUnarchiver(forReadingFrom: data) else { return nil }
+        unarchiver.requiresSecureCoding = true
+        let record = CKRecord(coder: unarchiver)
+        unarchiver.finishDecoding()
+        return record
+    }
+
     // MARK: - Merge incoming CloudKit records into SQLite
 
-    private func applyFetchedChanges(_ records: [CKRecord]) {
+    private func applyFetchedChanges(_ records: [CKRecord], fromServerConflict: Bool = false) {
         guard !records.isEmpty,
               let db = try? LibraryDatabase(path: databasePath),
               var snapshot = try? db.loadSnapshot() else { return }
 
         var applied = 0
         var allNewConflicts: [SyncConflict] = []
-        var gamesByKey = Dictionary(
-            uniqueKeysWithValues: snapshot.games.map { (SyncConflictEngine.syncTargetKey(for: $0), $0) }
-        )
+        var requeueRecordIDs: [CKRecord.ID] = []
+        var gamesByKey = SyncConflictEngine.indexGamesBySyncKey(snapshot.games)
 
         for record in records {
+            // Always capture the server's latest system fields (etag) so subsequent saves update cleanly.
+            try? db.saveCloudRecordSystemFields(
+                Self.encodeSystemFields(of: record),
+                recordName: record.recordID.recordName
+            )
+
             if record.recordType == Self.definitionsRecordType,
                let data = record["payload"] as? Data,
                let remoteDefs = try? JSONDecoder().decode(LibraryDefinitions.self, from: data) {
-                try? db.saveDefinitions(remoteDefs)
-                snapshot = (try? db.loadSnapshot()) ?? snapshot
+                if fromServerConflict {
+                    let mergedDefs = Self.mergeDefinitions(local: snapshot.definitions, remote: remoteDefs)
+                    try? db.saveDefinitions(mergedDefs)
+                    snapshot = (try? db.loadSnapshot()) ?? snapshot
+                    if mergedDefs != remoteDefs {
+                        requeueRecordIDs.append(record.recordID)
+                    }
+                } else {
+                    try? db.saveDefinitions(remoteDefs)
+                    snapshot = (try? db.loadSnapshot()) ?? snapshot
+                }
                 continue
             }
 
@@ -265,8 +329,14 @@ extension CloudKitSyncCoordinator: CKSyncEngineDelegate {
                 }
 
                 if merge.conflicts.isEmpty {
-                    try? db.upsertGame(localGame, markPersonalDirty: false)
-                    try? db.markGamesSynced([localGame])
+                    let needsPush = (localGame.personal != remotePersonal)
+                    try? db.upsertGame(localGame, markPersonalDirty: needsPush)
+                    if needsPush {
+                        try? db.saveSyncBaseline(remotePersonal, gameID: localGame.id)
+                        requeueRecordIDs.append(record.recordID)
+                    } else {
+                        try? db.markGamesSynced([localGame])
+                    }
                 } else {
                     try? db.upsertGame(localGame, markPersonalDirty: true)
                     allNewConflicts.append(contentsOf: merge.conflicts)
@@ -295,31 +365,60 @@ extension CloudKitSyncCoordinator: CKSyncEngineDelegate {
             try? db.upsertConflicts(allNewConflicts)
         }
 
+        if !requeueRecordIDs.isEmpty, let engine = syncEngine {
+            engine.state.add(pendingRecordZoneChanges: requeueRecordIDs.map { .saveRecord($0) })
+        }
+
         onUpdate(CloudSyncUpdate(syncedAt: Date(), appliedRemoteGames: applied, newConflicts: allNewConflicts.count))
+    }
+
+    private static func mergeDefinitions(local: LibraryDefinitions, remote: LibraryDefinitions) -> LibraryDefinitions {
+        var merged = local
+        for collection in remote.collections where !merged.collections.contains(where: { $0.id == collection.id }) {
+            merged.collections.append(collection)
+        }
+        for device in remote.devices where !merged.devices.contains(where: { $0.id == device.id }) {
+            merged.devices.append(device)
+        }
+        merged.deletedSteamAppIDs.formUnion(remote.deletedSteamAppIDs)
+        return merged
     }
 
     private func handleSentChanges(_ sent: CKSyncEngine.Event.SentRecordZoneChanges) {
         guard let db = try? LibraryDatabase(path: databasePath),
               let snapshot = try? db.loadSnapshot() else { return }
 
-        let gamesByKey = Dictionary(
-            uniqueKeysWithValues: snapshot.games.map { (SyncConflictEngine.syncTargetKey(for: $0), $0) }
-        )
+        let gamesByKey = SyncConflictEngine.indexGamesBySyncKey(snapshot.games)
+
+        // Persist updated server system fields (new etags) for every record that saved cleanly.
+        for record in sent.savedRecords {
+            try? db.saveCloudRecordSystemFields(
+                Self.encodeSystemFields(of: record),
+                recordName: record.recordID.recordName
+            )
+        }
 
         let savedGames = sent.savedRecords.compactMap { gamesByKey[$0.recordID.recordName] }
         if !savedGames.isEmpty {
             try? db.markGamesSynced(savedGames)
         }
 
-        // Handle serverRecordChanged conflicts by feeding the server's record through our 3-way merger.
-        let serverConflicts: [CKRecord] = sent.failedRecordSaves.compactMap { failure in
-            if failure.error.code == .serverRecordChanged {
-                return failure.error.serverRecord
+        // Handle serverRecordChanged conflicts by saving the server record's etag and feeding it through our 3-way merger.
+        var serverConflicts: [CKRecord] = []
+        var retryFreshInsertIDs: [CKRecord.ID] = []
+        for failure in sent.failedRecordSaves {
+            if failure.error.code == .serverRecordChanged, let serverRecord = failure.error.serverRecord {
+                serverConflicts.append(serverRecord)
+            } else if failure.error.code == .unknownItem {
+                try? db.deleteCloudRecordSystemFields(recordName: failure.record.recordID.recordName)
+                retryFreshInsertIDs.append(failure.record.recordID)
             }
-            return nil
         }
         if !serverConflicts.isEmpty {
-            applyFetchedChanges(serverConflicts)
+            applyFetchedChanges(serverConflicts, fromServerConflict: true)
+        }
+        if !retryFreshInsertIDs.isEmpty, let engine = syncEngine {
+            engine.state.add(pendingRecordZoneChanges: retryFreshInsertIDs.map { .saveRecord($0) })
         }
     }
 }

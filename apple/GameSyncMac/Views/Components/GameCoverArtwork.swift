@@ -181,6 +181,22 @@ struct PhysicalGameCardView: View {
 
                     Spacer(minLength: 4)
 
+                    let cardPlatforms = game.isWishlisted ? game.availablePlatforms : game.ownedPlatforms
+                    if !cardPlatforms.isEmpty {
+                        HStack(spacing: 4) {
+                            ForEach(cardPlatforms) { platform in
+                                Image(systemName: platform.symbolName)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .help(platform.label)
+                            }
+                        }
+                        .accessibilityLabel(
+                            (game.isWishlisted ? "Available on " : "Owned on ") +
+                            cardPlatforms.map(\.label).joined(separator: ", ")
+                        )
+                    }
+
                     if let rating = game.personal.rating {
                         HStack(spacing: 2) {
                             Image(systemName: "star.fill")
@@ -190,10 +206,6 @@ struct PhysicalGameCardView: View {
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
-                    } else if game.playtimeMinutes > 0 {
-                        Text(game.formattedPlaytime)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.tertiary)
                     }
                 }
             }

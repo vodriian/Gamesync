@@ -304,6 +304,86 @@ final class AppStore {
         LibraryQuery.homeSummary(from: games, definitions: definitions)
     }
 
+    var duplicateGroups: [DuplicateGroup] {
+        LibraryDuplicateEngine.findDuplicates(
+            in: games,
+            dismissedKeys: definitions.dismissedDuplicateKeys
+        )
+    }
+
+    func openDuplicatesReview() {
+        let groups = duplicateGroups
+        guard !groups.isEmpty else {
+            pushToast(kind: .info, title: "No duplicates found", detail: "Your library has no duplicate entries.")
+            return
+        }
+        destination = .duplicates
+        if let mainWindow = NSApp.windows.first(where: { $0.canBecomeMain && !$0.title.localizedCaseInsensitiveContains("settings") }) {
+            mainWindow.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    func mergeDuplicateGroup(_ group: DuplicateGroup, keeping primaryID: UUID) {
+        guard let primary = games.first(where: { $0.id == primaryID }) else { return }
+        let duplicateIDs = group.games.map(\.id).filter { $0 != primaryID }
+        let duplicateGames = duplicateIDs.compactMap { id in games.first(where: { $0.id == id }) }
+        guard !duplicateGames.isEmpty else { return }
+
+        let outcome = LibraryDuplicateEngine.merge(primary: primary, duplicates: duplicateGames)
+        if let idx = games.firstIndex(where: { $0.id == primaryID }) {
+            games[idx] = outcome.mergedGame
+        }
+        let removedSet = Set(outcome.removedGameIDs)
+        games.removeAll { removedSet.contains($0.id) }
+
+        do {
+            try database?.upsertGame(outcome.mergedGame, markPersonalDirty: true)
+            for removedID in outcome.removedGameIDs {
+                try database?.deleteGame(id: removedID)
+            }
+        } catch {
+            pushToast(kind: .warning, title: "Merge save failed", detail: error.localizedDescription)
+        }
+
+        if !outcome.discardedSteamAppIDs.isEmpty {
+            definitions.deletedSteamAppIDs.formUnion(outcome.discardedSteamAppIDs)
+            persistDefinitions()
+        }
+        cloudCoordinator?.schedulePushForDirtyRecords()
+
+        if let opened = openedGameID, removedSet.contains(opened) {
+            openedGameID = primaryID
+        }
+        selectedGameIDs.subtract(removedSet)
+        if let session = activeSession, removedSet.contains(session.gameID) {
+            activeSession = nil
+        }
+
+        pushToast(title: "Merged duplicates", detail: outcome.mergedGame.title)
+    }
+
+    func mergeAllRecommendedDuplicates() {
+        let groups = duplicateGroups
+        guard !groups.isEmpty else { return }
+        for group in groups {
+            mergeDuplicateGroup(group, keeping: group.recommendedPrimaryID)
+        }
+        pushToast(title: "Merged all duplicates", detail: "\(groups.count) groups combined")
+    }
+
+    func dismissDuplicateGroup(_ group: DuplicateGroup) {
+        definitions.dismissedDuplicateKeys.insert(group.id)
+        persistDefinitions()
+        pushToast(kind: .info, title: "Kept separate", detail: group.games.first?.title)
+    }
+
+    func resetDismissedDuplicates() {
+        guard !definitions.dismissedDuplicateKeys.isEmpty else { return }
+        definitions.dismissedDuplicateKeys.removeAll()
+        persistDefinitions()
+        pushToast(kind: .info, title: "Restored ignored duplicates")
+    }
+
     var playNowSelection: PlayNowSelection {
         PlayNowSelector.select(from: games, definitions: definitions, request: playNowRequest, limit: 3)
     }
@@ -337,6 +417,8 @@ final class AppStore {
             return "Home"
         case .playNow:
             return "Play now"
+        case .duplicates:
+            return "Duplicates"
         case .scope(let scope):
             return title(for: scope)
         }
@@ -644,8 +726,19 @@ final class AppStore {
                 guard let idx = games.firstIndex(where: { $0.id == gameID }) else { return }
                 var updated = games[idx]
                 updated.about = enriched.about
+                if updated.hasPlaceholderTitle, let resolvedTitle = enriched.resolvedTitle, !resolvedTitle.isEmpty {
+                    updated.title = resolvedTitle
+                }
                 if updated.summary.isEmpty, let summary = enriched.about.summary {
                     updated.summary = summary
+                }
+                if updated.isWishlisted, updated.steam?.wishlist != nil {
+                    if let price = enriched.priceText {
+                        updated.steam?.wishlist?.priceText = price
+                    }
+                    if let discount = enriched.discountPercent {
+                        updated.steam?.wishlist?.discountPercent = discount
+                    }
                 }
                 var personalChanged = false
                 for platform in enriched.availablePlatforms where updated.platformAccess(for: platform) == nil {
@@ -661,7 +754,7 @@ final class AppStore {
                 if updated.coverResource == nil {
                     await downloadEnrichedCover(
                         gameID: gameID,
-                        steamAppID: enriched.discoveredSteamAppID,
+                        steamAppID: enriched.discoveredSteamAppID ?? updated.steam?.appID,
                         coverURLString: enriched.coverImageURL,
                         coversDir: coversDir
                     )
@@ -678,18 +771,35 @@ final class AppStore {
         }
     }
 
+    private static func needsMetadataEnrichment(_ game: Game) -> Bool {
+        guard !game.personal.hidden else { return false }
+        if game.hasPlaceholderTitle { return true }
+        if game.coverResource == nil || !game.effectiveAbout.hasRichMedia { return true }
+        if game.isWishlisted, game.steam != nil, game.steam?.wishlist?.priceText == nil { return true }
+        return false
+    }
+
     var gamesNeedingMetadataCount: Int {
-        games.filter { game in
-            !game.personal.hidden && (game.coverResource == nil || !game.effectiveAbout.hasRichMedia)
-        }.count
+        games.filter(Self.needsMetadataEnrichment).count
     }
 
     func enrichMissingLibraryMetadata(onlyGameIDs: Set<UUID>? = nil, silentStart: Bool = false) {
         guard !isEnrichingLibrary else { return }
-        let targets = games.filter { game in
-            if let onlyGameIDs, !onlyGameIDs.contains(game.id) { return false }
-            return !game.personal.hidden && (game.coverResource == nil || !game.effectiveAbout.hasRichMedia)
-        }
+        let targets = games
+            .filter { game in
+                if let onlyGameIDs, !onlyGameIDs.contains(game.id) { return false }
+                return Self.needsMetadataEnrichment(game)
+            }
+            .sorted { lhs, rhs in
+                // Resolve placeholder Steam wishlist titles first so names appear immediately.
+                if lhs.hasPlaceholderTitle != rhs.hasPlaceholderTitle {
+                    return lhs.hasPlaceholderTitle
+                }
+                if (lhs.coverResource == nil) != (rhs.coverResource == nil) {
+                    return lhs.coverResource == nil
+                }
+                return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+            }
         guard !targets.isEmpty else {
             if !silentStart {
                 pushToast(kind: .info, title: "Everything looks complete", detail: "All games already have covers and details.")
@@ -714,18 +824,45 @@ final class AppStore {
                 libraryEnrichmentTask = nil
             }
 
+            let steamClient = SteamClient()
             let client = GameMetadataClient()
             var completed = 0
             var enrichedCount = 0
             let total = targets.count
 
+            // Fast batch resolution for Steam items (fixes all "Steam App <id>" wishlist titles & prices in 1 call).
+            let steamTargetIDs = targets.compactMap { $0.steam?.appID }
+            let browseMap = steamTargetIDs.isEmpty
+                ? [:]
+                : await steamClient.fetchStoreBrowseItems(appIDs: steamTargetIDs, country: country)
+            if !browseMap.isEmpty {
+                var batchUpdated: [Game] = []
+                for target in targets {
+                    guard let appID = target.steam?.appID,
+                          let details = browseMap[appID],
+                          let idx = games.firstIndex(where: { $0.id == target.id }) else { continue }
+                    var updated = games[idx]
+                    SteamLibraryMerger.applyStoreDetails(details, to: &updated)
+                    games[idx] = updated
+                    batchUpdated.append(updated)
+                }
+                if !batchUpdated.isEmpty {
+                    try? database?.upsertGames(batchUpdated, markPersonalDirty: false)
+                }
+            }
+
+            // Refresh target snapshots after batch title resolution so IGDB/RAWG/OpenCritic search real titles.
+            let refreshedTargets = targets.compactMap { target in
+                games.first(where: { $0.id == target.id })
+            }
+
             // Polite bounded concurrency (3 at a time) so covers pop in smoothly without hitting store rate limits.
             let chunkSize = 3
             var cursor = 0
-            while cursor < targets.count {
+            while cursor < refreshedTargets.count {
                 if Task.isCancelled { break }
-                let end = min(cursor + chunkSize, targets.count)
-                let batch = Array(targets[cursor..<end])
+                let end = min(cursor + chunkSize, refreshedTargets.count)
+                let batch = Array(refreshedTargets[cursor..<end])
                 cursor = end
 
                 await withTaskGroup(of: (UUID, GameMetadataEnrichment?).self) { group in
@@ -747,39 +884,73 @@ final class AppStore {
                         completed += 1
                         libraryEnrichmentFraction = Double(completed) / Double(total)
 
-                        if let enriched, let idx = games.firstIndex(where: { $0.id == gameID }) {
+                        if let idx = games.firstIndex(where: { $0.id == gameID }) {
                             var updated = games[idx]
-                            libraryEnrichmentProgress = "\(completed) / \(total) · \(updated.title)"
-                            updated.about = enriched.about
-                            if updated.summary.isEmpty, let summary = enriched.about.summary {
-                                updated.summary = summary
+                            let browseDetails = updated.steam.flatMap { browseMap[$0.appID] }
+
+                            if let enriched {
+                                if updated.hasPlaceholderTitle, let resolvedTitle = enriched.resolvedTitle, !resolvedTitle.isEmpty {
+                                    updated.title = resolvedTitle
+                                }
+                                libraryEnrichmentProgress = "\(completed) / \(total) · \(updated.title)"
+                                updated.about = enriched.about
+                                if updated.summary.isEmpty, let summary = enriched.about.summary {
+                                    updated.summary = summary
+                                }
+                                if updated.steam == nil,
+                                   updated.platformAccess(for: .steam) == .owned,
+                                   let appID = enriched.discoveredSteamAppID,
+                                   !games.contains(where: { $0.id != gameID && $0.steam?.appID == appID }) {
+                                    updated.steam = SteamMetadata(
+                                        appID: appID,
+                                        genres: enriched.about.genres,
+                                        releaseYear: enriched.about.releaseYear
+                                    )
+                                }
+                                if updated.isWishlisted, updated.steam?.wishlist != nil {
+                                    if let price = enriched.priceText {
+                                        updated.steam?.wishlist?.priceText = price
+                                    }
+                                    if let discount = enriched.discountPercent {
+                                        updated.steam?.wishlist?.discountPercent = discount
+                                    }
+                                }
+                                var personalChanged = false
+                                for platform in enriched.availablePlatforms where updated.platformAccess(for: platform) == nil {
+                                    updated.personal.platformCopies[platform] = PlatformCopy(state: .available, source: .manual)
+                                    personalChanged = true
+                                }
+                                games[idx] = updated
+                                try? database?.upsertGame(updated, markPersonalDirty: personalChanged)
+                                if personalChanged {
+                                    cloudCoordinator?.schedulePushForDirtyRecords()
+                                }
+                                if updated.coverResource == nil {
+                                    let coverFallback = enriched.coverImageURL
+                                        ?? browseDetails?.libraryCoverURL
+                                        ?? browseDetails?.headerImageURL
+                                    await downloadEnrichedCover(
+                                        gameID: gameID,
+                                        steamAppID: enriched.discoveredSteamAppID ?? updated.steam?.appID,
+                                        coverURLString: coverFallback,
+                                        coversDir: coversDir
+                                    )
+                                }
+                                enrichedCount += 1
+                            } else if let browseDetails {
+                                libraryEnrichmentProgress = "\(completed) / \(total) · \(updated.title)"
+                                if updated.coverResource == nil {
+                                    await downloadEnrichedCover(
+                                        gameID: gameID,
+                                        steamAppID: updated.steam?.appID,
+                                        coverURLString: browseDetails.libraryCoverURL ?? browseDetails.headerImageURL,
+                                        coversDir: coversDir
+                                    )
+                                }
+                                enrichedCount += 1
+                            } else {
+                                libraryEnrichmentProgress = "\(completed) / \(total)"
                             }
-                            if updated.steam == nil, let appID = enriched.discoveredSteamAppID {
-                                updated.steam = SteamMetadata(
-                                    appID: appID,
-                                    genres: enriched.about.genres,
-                                    releaseYear: enriched.about.releaseYear
-                                )
-                            }
-                            var personalChanged = false
-                            for platform in enriched.availablePlatforms where updated.platformAccess(for: platform) == nil {
-                                updated.personal.platformCopies[platform] = PlatformCopy(state: .available, source: .manual)
-                                personalChanged = true
-                            }
-                            games[idx] = updated
-                            try? database?.upsertGame(updated, markPersonalDirty: personalChanged)
-                            if personalChanged {
-                                cloudCoordinator?.schedulePushForDirtyRecords()
-                            }
-                            if updated.coverResource == nil {
-                                await downloadEnrichedCover(
-                                    gameID: gameID,
-                                    steamAppID: enriched.discoveredSteamAppID,
-                                    coverURLString: enriched.coverImageURL,
-                                    coversDir: coversDir
-                                )
-                            }
-                            enrichedCount += 1
                         } else {
                             libraryEnrichmentProgress = "\(completed) / \(total)"
                         }
@@ -807,12 +978,14 @@ final class AppStore {
         coverURLString: String?,
         coversDir: URL
     ) async {
-        // Prefer crisp 2:3 vertical Steam cover art when a Steam AppID was matched.
+        // Prefer crisp 2:3 vertical Steam cover art when a Steam AppID was matched,
+        // falling back to hashed store cover URLs for newer Steam apps.
         if let steamAppID {
             let safeName = "steam_\(steamAppID).jpg"
             let dest = coversDir.appendingPathComponent(safeName)
             let steamClient = SteamClient()
-            if await steamClient.downloadCover(appID: steamAppID, to: dest),
+            let fallbacks = coverURLString.map { [$0] } ?? []
+            if await steamClient.downloadCover(appID: steamAppID, to: dest, fallbackURLs: fallbacks),
                let refreshIdx = games.firstIndex(where: { $0.id == gameID }) {
                 games[refreshIdx].coverResource = "local:\(safeName)"
                 try? database?.upsertGame(games[refreshIdx], markPersonalDirty: false)
@@ -1135,7 +1308,10 @@ final class AppStore {
             if let summary = resolvedAbout.summary, !summary.isEmpty {
                 updated.summary = summary
             }
-            if updated.steam == nil, let appID = enriched?.discoveredSteamAppID ?? suggestion.steamAppID {
+            if updated.steam == nil,
+               updated.platformAccess(for: .steam) == .owned,
+               let appID = enriched?.discoveredSteamAppID ?? suggestion.steamAppID,
+               !games.contains(where: { $0.id != gameID && $0.steam?.appID == appID }) {
                 updated.steam = SteamMetadata(
                     appID: appID,
                     genres: resolvedAbout.genres,
@@ -1649,6 +1825,8 @@ final class AppStore {
                 choice: choice,
                 applyingTo: games[idx].personal
             )
+            // Advance baseline to the reviewed remote version so the same remote state is not re-flagged as a conflict.
+            try? database?.saveSyncBaseline(conflict.remotePersonal, gameID: conflict.gameID)
             games[idx].personal = resolved
             persistGame(games[idx])
         }
@@ -1667,6 +1845,7 @@ final class AppStore {
         let pending = conflicts
         for conflict in pending {
             if let idx = games.firstIndex(where: { $0.id == conflict.gameID }) {
+                try? database?.saveSyncBaseline(conflict.remotePersonal, gameID: conflict.gameID)
                 games[idx].personal = SyncConflictEngine.resolve(
                     conflict: conflict,
                     choice: choice,
@@ -1762,7 +1941,7 @@ final class AppStore {
             pushToast(
                 kind: .info,
                 title: "Connect Steam in Settings",
-                detail: "Add your SteamID64 and Steam Web API key in Settings → Steam & AI."
+                detail: "Add your SteamID64 and Steam Web API key in Settings → Platforms."
             )
             return
         }
@@ -1825,14 +2004,51 @@ final class AppStore {
                     }
                 }
 
-                // Stage 2: bounded store details & cover fetch for games missing metadata/covers.
-                let needsMetadata = games.filter { game in
-                    guard let steam = game.steam else { return false }
-                    let missingDetails = game.summary.isEmpty || (game.isWishlisted && steam.wishlist?.priceText == nil)
-                    let missingCover = game.coverResource == nil
-                    return missingDetails || missingCover
+                // Stage 1c: batch-resolve all Steam wishlist & placeholder titles/prices in one fast Store Browse request.
+                let steamNeedsTitleOrPrice = games.filter { game in
+                    guard game.steam != nil else { return false }
+                    return game.hasPlaceholderTitle
+                        || (game.isWishlisted && game.steam?.wishlist?.priceText == nil)
+                        || game.summary.isEmpty
+                        || game.coverResource == nil
                 }
-                let batch = Array(needsMetadata.prefix(24))
+                let browseDetailsByAppID = steamNeedsTitleOrPrice.isEmpty
+                    ? [:]
+                    : await client.fetchStoreBrowseItems(
+                        appIDs: steamNeedsTitleOrPrice.compactMap { $0.steam?.appID },
+                        country: country
+                    )
+                if !browseDetailsByAppID.isEmpty {
+                    var updatedBatch: [Game] = []
+                    for idx in games.indices {
+                        guard let appID = games[idx].steam?.appID,
+                              let details = browseDetailsByAppID[appID] else { continue }
+                        SteamLibraryMerger.applyStoreDetails(details, to: &games[idx])
+                        updatedBatch.append(games[idx])
+                    }
+                    if !updatedBatch.isEmpty {
+                        try? database?.upsertGames(updatedBatch, markPersonalDirty: false)
+                    }
+                }
+
+                // Stage 2: bounded store details & cover fetch, prioritizing placeholder titles & wishlist items first.
+                let needsMetadata = games
+                    .filter { game in
+                        guard let steam = game.steam else { return false }
+                        let missingDetails = game.hasPlaceholderTitle || game.summary.isEmpty || (game.isWishlisted && steam.wishlist?.priceText == nil)
+                        let missingCover = game.coverResource == nil
+                        return missingDetails || missingCover
+                    }
+                    .sorted { lhs, rhs in
+                        if lhs.hasPlaceholderTitle != rhs.hasPlaceholderTitle {
+                            return lhs.hasPlaceholderTitle
+                        }
+                        if lhs.isWishlisted != rhs.isWishlisted {
+                            return lhs.isWishlisted
+                        }
+                        return (lhs.coverResource == nil) && (rhs.coverResource != nil)
+                    }
+                let batch = Array(needsMetadata.prefix(36))
                 for (offset, target) in batch.enumerated() {
                     try Task.checkCancellation()
                     guard let appID = target.steam?.appID else { continue }
@@ -1841,7 +2057,7 @@ final class AppStore {
                     var updated = games.first { $0.id == target.id } ?? target
                     var changed = false
 
-                    if updated.summary.isEmpty || updated.isWishlisted {
+                    if updated.hasPlaceholderTitle || updated.summary.isEmpty || (updated.isWishlisted && updated.steam?.wishlist?.priceText == nil) {
                         if let details = try? await client.fetchStoreDetails(appID: appID, country: country) {
                             SteamLibraryMerger.applyStoreDetails(details, to: &updated)
                             changed = true
@@ -1849,9 +2065,11 @@ final class AppStore {
                     }
 
                     if updated.coverResource == nil {
+                        let browse = browseDetailsByAppID[appID]
+                        let fallbacks = [browse?.libraryCoverURL, browse?.headerImageURL].compactMap { $0 }
                         let filename = "\(updated.id.uuidString.lowercased()).jpg"
                         let destURL = coversDir.appendingPathComponent(filename)
-                        if await client.downloadCover(appID: appID, to: destURL) {
+                        if await client.downloadCover(appID: appID, to: destURL, fallbackURLs: fallbacks) {
                             updated.coverResource = "local:\(filename)"
                             changed = true
                         }

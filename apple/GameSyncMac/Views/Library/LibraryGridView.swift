@@ -202,11 +202,12 @@ private struct GridGameTile: View {
 
                             let tilePlatforms = game.isWishlisted ? game.availablePlatforms : game.ownedPlatforms
                             if !tilePlatforms.isEmpty {
-                                HStack(spacing: 3) {
+                                HStack(spacing: 3.5) {
                                     ForEach(tilePlatforms) { platform in
                                         Image(systemName: platform.symbolName)
-                                            .font(.system(size: 8.5, weight: .medium))
-                                            .foregroundStyle(.tertiary)
+                                            .font(.system(size: 9.5, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .help(platform.label)
                                     }
                                 }
                                 .accessibilityLabel(

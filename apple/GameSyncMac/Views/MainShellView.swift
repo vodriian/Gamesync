@@ -99,6 +99,8 @@ struct MainShellView: View {
             HomeView(store: store)
         case .playNow:
             PlayNowView(store: store)
+        case .duplicates:
+            DuplicatesView(store: store)
         case .scope(let scope):
             LibraryContainerView(scope: scope, store: store)
         }

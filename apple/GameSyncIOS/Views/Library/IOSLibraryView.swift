@@ -309,11 +309,6 @@ struct IOSLibraryView: View {
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-                } else if let playtime = game.formattedPlaytimeOrNil {
-                    Text(playtime)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
                 }
             } else {
                 Circle()
@@ -327,12 +322,12 @@ struct IOSLibraryView: View {
 
             Spacer(minLength: 2)
 
-            if platforms.count > 1 || game.isWishlisted {
-                HStack(spacing: 2.5) {
+            if !platforms.isEmpty {
+                HStack(spacing: 3) {
                     ForEach(platforms) { platform in
                         Image(systemName: platform.symbolName)
-                            .font(.system(size: 8.5, weight: .medium))
-                            .foregroundStyle(.tertiary)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.secondary)
                     }
                 }
             }

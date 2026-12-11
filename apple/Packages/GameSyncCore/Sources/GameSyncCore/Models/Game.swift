@@ -879,6 +879,12 @@ public struct Game: Identifiable, Hashable, Codable, Sendable {
         return !wishlist.removed
     }
 
+    /// True when a Steam wishlist item still has its synthetic `"Steam App <id>"` placeholder title.
+    public var hasPlaceholderTitle: Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed.hasPrefix("Steam App ") || trimmed.hasPrefix("App ")
+    }
+
     public var playtimeMinutes: Int {
         let steamMinutes = steam?.playtimeMinutes ?? 0
         let nonSteamMinutes = personal.platformCopies
@@ -1039,6 +1045,8 @@ public struct LibraryDefinitions: Hashable, Codable, Sendable {
     public var devices: [GamingDevice]
     /// Steam App IDs explicitly deleted by the user so Steam sync skips them unless re-adding is enabled.
     public var deletedSteamAppIDs: Set<Int>
+    /// Duplicate group keys explicitly marked "Keep Separate" by the user.
+    public var dismissedDuplicateKeys: Set<String>
 
     public init(
         name: String = "My Library",
@@ -1046,7 +1054,8 @@ public struct LibraryDefinitions: Hashable, Codable, Sendable {
         statuses: [StatusDefinition] = StatusDefinition.defaults,
         collections: [GameCollection] = [],
         devices: [GamingDevice] = GamingDevice.defaults,
-        deletedSteamAppIDs: Set<Int> = []
+        deletedSteamAppIDs: Set<Int> = [],
+        dismissedDuplicateKeys: Set<String> = []
     ) {
         self.name = name
         self.defaultStatusID = defaultStatusID
@@ -1054,6 +1063,7 @@ public struct LibraryDefinitions: Hashable, Codable, Sendable {
         self.collections = collections
         self.devices = devices
         self.deletedSteamAppIDs = deletedSteamAppIDs
+        self.dismissedDuplicateKeys = dismissedDuplicateKeys
     }
 
     public init(from decoder: Decoder) throws {
@@ -1064,6 +1074,7 @@ public struct LibraryDefinitions: Hashable, Codable, Sendable {
         collections = try c.decodeIfPresent([GameCollection].self, forKey: .collections) ?? []
         devices = try c.decodeIfPresent([GamingDevice].self, forKey: .devices) ?? GamingDevice.defaults
         deletedSteamAppIDs = try c.decodeIfPresent(Set<Int>.self, forKey: .deletedSteamAppIDs) ?? []
+        dismissedDuplicateKeys = try c.decodeIfPresent(Set<String>.self, forKey: .dismissedDuplicateKeys) ?? []
     }
 
     public func status(for id: String) -> StatusDefinition? {

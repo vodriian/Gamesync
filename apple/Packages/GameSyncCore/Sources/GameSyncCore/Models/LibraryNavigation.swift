@@ -4,6 +4,7 @@ import Foundation
 public enum SidebarDestination: Hashable, Sendable {
     case home
     case playNow
+    case duplicates
     case scope(LibraryScope)
 }
 

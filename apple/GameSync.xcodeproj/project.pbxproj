@@ -12,8 +12,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		A10000030000000000000001 /* GameSync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GameSync.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		B10000030000000000000001 /* GameSync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GameSync.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000030000000000000001 /* Picked.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Picked.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000030000000000000001 /* Picked.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Picked.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -61,8 +61,8 @@
 		A10000070000000000000001 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A10000030000000000000001 /* GameSync.app */,
-				B10000030000000000000001 /* GameSync.app */,
+				A10000030000000000000001 /* Picked.app */,
+				B10000030000000000000001 /* Picked.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -89,8 +89,8 @@
 			packageProductDependencies = (
 				A10000020000000000000001 /* GameSyncCore */,
 			);
-			productName = GameSync;
-			productReference = A10000030000000000000001 /* GameSync.app */;
+			productName = Picked;
+			productReference = A10000030000000000000001 /* Picked.app */;
 			productType = "com.apple.product-type.application";
 		};
 		B10000080000000000000001 /* GameSyncIOS */ = {
@@ -112,8 +112,8 @@
 			packageProductDependencies = (
 				B10000020000000000000001 /* GameSyncCore */,
 			);
-			productName = GameSync;
-			productReference = B10000030000000000000001 /* GameSync.app */;
+			productName = Picked;
+			productReference = B10000030000000000000001 /* Picked.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -311,7 +311,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.picked.mac;
-				PRODUCT_NAME = GameSync;
+				PRODUCT_NAME = Picked;
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SDKROOT = macosx;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -344,7 +344,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.picked.mac;
-				PRODUCT_NAME = GameSync;
+				PRODUCT_NAME = Picked;
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SDKROOT = macosx;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -363,7 +363,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = GameSyncIOS-Info.plist;
+				INFOPLIST_FILE = "GameSyncIOS-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Picked;
 				INFOPLIST_KEY_CFBundleName = Picked;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
@@ -378,7 +378,7 @@
 				);
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.picked.ios;
-				PRODUCT_NAME = GameSync;
+				PRODUCT_NAME = Picked;
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -399,7 +399,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = GameSyncIOS-Info.plist;
+				INFOPLIST_FILE = "GameSyncIOS-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Picked;
 				INFOPLIST_KEY_CFBundleName = Picked;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
@@ -414,7 +414,7 @@
 				);
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.picked.ios;
-				PRODUCT_NAME = GameSync;
+				PRODUCT_NAME = Picked;
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

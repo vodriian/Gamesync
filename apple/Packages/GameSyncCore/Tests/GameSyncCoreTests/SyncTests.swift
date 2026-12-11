@@ -115,4 +115,81 @@ struct SyncTests {
         try reopened.deleteConflict(id: conflict.id)
         #expect(try reopened.loadConflicts().isEmpty)
     }
+
+    @Test("Indexing games by sync key deduplicates colliding Steam App IDs without crashing")
+    func indexGamesBySyncKeyHandlesDuplicateSteamIDs() throws {
+        let nonSteam = Game(
+            title: "DOOM Eternal (PS5)",
+            summary: "",
+            personal: PersonalData(
+                platformCopies: [
+                    .ps5: PlatformCopy(state: .owned, source: .psnImport),
+                    .steam: PlatformCopy(state: .available, source: .manual)
+                ]
+            ),
+            steam: SteamMetadata(appID: 782330, playtimeMinutes: 0)
+        )
+        let steamOwned = Game(
+            title: "DOOM Eternal",
+            summary: "",
+            personal: PersonalData(
+                platformCopies: [.steam: PlatformCopy(state: .owned, source: .steamSync)]
+            ),
+            steam: SteamMetadata(appID: 782330, playtimeMinutes: 420)
+        )
+
+        let indexed = SyncConflictEngine.indexGamesBySyncKey([nonSteam, steamOwned])
+        #expect(indexed.count == 1)
+        let winner = try #require(indexed["steam:782330"])
+        #expect(winner.id == steamOwned.id)
+    }
+
+    @Test("Cloud record system fields persist and advancing sync baseline prevents resolved conflict loops")
+    func systemFieldsAndBaselinePreventConflictLoop() throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gs-sysfields-\(UUID().uuidString).sqlite").path
+        defer { try? FileManager.default.removeItem(atPath: dbPath) }
+
+        let db = try LibraryDatabase(path: dbPath)
+        let dummyFields = Data([0x62, 0x70, 0x6C, 0x69, 0x73, 0x74])
+        try db.saveCloudRecordSystemFields(dummyFields, recordName: "definitions")
+        #expect(try db.loadCloudRecordSystemFields(recordName: "definitions") == dummyFields)
+
+        let gameID = UUID()
+        let remote = PersonalData(platformCopies: [.nintendoSwitch: PlatformCopy(state: .owned, source: .switchImport)])
+        let local = PersonalData(platformCopies: [
+            .steam: PlatformCopy(state: .available, source: .manual),
+            .nintendoSwitch: PlatformCopy(state: .owned, source: .switchImport),
+            .ps5: PlatformCopy(state: .owned, source: .psnImport)
+        ])
+
+        // Before resolution (no baseline), merge surfaces a platforms conflict.
+        let initial = SyncConflictEngine.merge(
+            gameID: gameID,
+            gameTitle: "Overwatch 2",
+            local: local,
+            remote: remote,
+            baseline: nil,
+            definitions: LibraryDefinitions()
+        )
+        #expect(initial.conflicts.count == 1)
+
+        // After resolving and advancing baseline to the reviewed remote state, re-merging emits zero conflicts.
+        let conflict = try #require(initial.conflicts.first)
+        let resolved = SyncConflictEngine.resolve(conflict: conflict, choice: .keepBoth, applyingTo: local)
+        try db.upsertGame(Game(id: gameID, title: "Overwatch 2", summary: "", personal: resolved))
+        try db.saveSyncBaseline(remote, gameID: gameID)
+        let savedBaseline = try db.loadSyncBaseline(gameID: gameID)
+        let afterResolve = SyncConflictEngine.merge(
+            gameID: gameID,
+            gameTitle: "Overwatch 2",
+            local: resolved,
+            remote: remote,
+            baseline: savedBaseline,
+            definitions: LibraryDefinitions()
+        )
+        #expect(afterResolve.conflicts.isEmpty)
+        #expect(afterResolve.merged.platformCopies[.ps5]?.state == .owned)
+        #expect(afterResolve.merged.platformCopies[.nintendoSwitch]?.state == .owned)
+    }
 }

@@ -31,6 +31,10 @@ struct SidebarView: View {
                     scopeRow(.favorites, title: "Favorites", symbol: "heart", filledSymbol: "heart.fill")
                     scopeRow(.wishlist, title: "Wishlist", symbol: "tag", filledSymbol: "tag.fill")
 
+                    if !store.duplicateGroups.isEmpty {
+                        duplicatesRow
+                    }
+
                     if store.showHiddenInSidebar || store.count(for: .hidden) > 0 {
                         scopeRow(.hidden, title: "Hidden", symbol: "eye.slash", filledSymbol: "eye.slash.fill")
                     }
@@ -217,6 +221,22 @@ struct SidebarView: View {
             }
         }
         .tag(SidebarDestination.playNow)
+    }
+
+    private var duplicatesRow: some View {
+        let count = store.duplicateGroups.count
+        let isSelected = store.destination == .duplicates
+        return HStack(spacing: 8) {
+            Label("Duplicates", systemImage: isSelected ? "square.on.square.fill" : "square.on.square")
+                .lineLimit(1)
+            Spacer()
+            if count > 0 {
+                Text(count, format: .number)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.orange)
+            }
+        }
+        .tag(SidebarDestination.duplicates)
     }
 
     private func scopeRow(

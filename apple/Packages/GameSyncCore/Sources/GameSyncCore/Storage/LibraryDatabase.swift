@@ -431,6 +431,51 @@ public final class LibraryDatabase {
         try execute("DELETE FROM sync_engine_state;")
     }
 
+    public func loadCloudRecordSystemFields(recordName: String) throws -> Data? {
+        let stmt = try prepare("SELECT data FROM sync_engine_state WHERE key = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, "ck_sys:\(recordName)")
+        if sqlite3_step(stmt) == SQLITE_ROW,
+           let bytes = sqlite3_column_blob(stmt, 0) {
+            let count = Int(sqlite3_column_bytes(stmt, 0))
+            return Data(bytes: bytes, count: count)
+        }
+        return nil
+    }
+
+    public func saveCloudRecordSystemFields(_ data: Data, recordName: String) throws {
+        try inTransaction {
+            let stmt = try prepare("""
+                INSERT INTO sync_engine_state (key, data) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET data = excluded.data;
+                """)
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, "ck_sys:\(recordName)")
+            _ = data.withUnsafeBytes { rawBuffer in
+                sqlite3_bind_blob(stmt, 2, rawBuffer.baseAddress, Int32(rawBuffer.count), Self.transientDestructor)
+            }
+            try stepDone(stmt)
+        }
+    }
+
+    public func deleteCloudRecordSystemFields(recordName: String) throws {
+        let stmt = try prepare("DELETE FROM sync_engine_state WHERE key = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, "ck_sys:\(recordName)")
+        try stepDone(stmt)
+    }
+
+    /// Advances the stored 3-way merge baseline for a game (e.g. after resolving a sync conflict against remote state).
+    public func saveSyncBaseline(_ personal: PersonalData, gameID: UUID) throws {
+        try inTransaction {
+            let stmt = try prepare("UPDATE games SET sync_baseline_json = ? WHERE id = ?;")
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, try encodeJSON(personal))
+            bindText(stmt, 2, gameID.uuidString)
+            try stepDone(stmt)
+        }
+    }
+
     // MARK: - Writes
 
     @discardableResult

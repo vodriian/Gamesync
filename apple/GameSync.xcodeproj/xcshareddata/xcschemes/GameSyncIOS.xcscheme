@@ -16,7 +16,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "B10000080000000000000001"
-               BuildableName = "GameSync.app"
+               BuildableName = "Picked.app"
                BlueprintName = "GameSyncIOS"
                ReferencedContainer = "container:GameSync.xcodeproj">
             </BuildableReference>
@@ -45,7 +45,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "B10000080000000000000001"
-            BuildableName = "GameSync.app"
+            BuildableName = "Picked.app"
             BlueprintName = "GameSyncIOS"
             ReferencedContainer = "container:GameSync.xcodeproj">
          </BuildableReference>

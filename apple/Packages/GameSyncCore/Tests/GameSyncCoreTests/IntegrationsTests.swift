@@ -193,4 +193,57 @@ struct IntegrationsTests {
             _ = try badConfig.resolvedBaseURL()
         }
     }
+
+    @Test("Steam Store Browse batch parser resolves wishlist placeholder titles, prices, and hashed cover URLs")
+    func steamStoreBrowseResolvesWishlistPlaceholders() throws {
+        let merged = SteamLibraryMerger.mergeWishlist(
+            [SteamWishlistItem(appID: 388880, priority: 1)],
+            into: []
+        )
+        var wishGame = try #require(merged.games.first)
+        #expect(wishGame.hasPlaceholderTitle)
+        #expect(wishGame.personal.statusID == "wishlist")
+
+        let browseJSON = """
+        {
+          "response": {
+            "store_items": [
+              {
+                "appid": 388880,
+                "name": "Oxenfree",
+                "assets": {
+                  "asset_url_format": "steam/apps/388880/abc123/${FILENAME}",
+                  "library_capsule_2x": "library_600x900_2x.jpg",
+                  "header": "header.jpg"
+                },
+                "basic_info": {
+                  "short_description": "A supernatural thriller about a group of friends who open a ghostly rift.",
+                  "developers": [{"name": "Night School Studio"}]
+                },
+                "release": {
+                  "steam_release_date": 1452816000
+                },
+                "best_purchase_option": {
+                  "formatted_final_price": "₴225",
+                  "discount_pct": 50
+                }
+              }
+            ]
+          }
+        }
+        """
+
+        let parsed = try #require(SteamClient.parseStoreBrowseResponse(Data(browseJSON.utf8)))
+        let details = try #require(parsed[388880])
+        #expect(details.title == "Oxenfree")
+        #expect(details.priceText == "₴225")
+        #expect(details.discountPercent == 50)
+        #expect(details.libraryCoverURL == "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/388880/abc123/library_600x900_2x.jpg")
+
+        SteamLibraryMerger.applyStoreDetails(details, to: &wishGame)
+        #expect(wishGame.title == "Oxenfree")
+        #expect(!wishGame.hasPlaceholderTitle)
+        #expect(wishGame.steam?.wishlist?.priceText == "₴225")
+        #expect(wishGame.steam?.wishlist?.discountPercent == 50)
+    }
 }
