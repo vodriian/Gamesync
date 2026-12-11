@@ -1,8 +1,9 @@
+import AppKit
 import GameSyncCore
 import SwiftUI
 
 /// Floating right-hand side drawer for game details:
-/// Clean top chrome (`status · devices ... ♡ ⋯ ×`), compact hero header with cover,
+/// glass `♡ ⋯ ×` buttons over faded key art, a framed-cover hero with status and pills,
 /// segmented `About | Library | Play now` tabs, and generous single-column scrolling.
 struct GameDetailSheet: View {
     let gameID: UUID
@@ -18,6 +19,8 @@ struct GameDetailSheet: View {
     @State private var isHoveringAddCollection = false
     @FocusState private var isCollectionFieldFocused: Bool
     @State private var confirmDelete = false
+    /// Owned here so the top bar's More menu can open the About tab's match picker.
+    @State private var showMatchPicker = false
 
     private var motionDisabled: Bool {
         store.reduceMotionOverride || systemReduceMotion
@@ -76,41 +79,59 @@ struct GameDetailSheet: View {
 
     var body: some View {
         if let game = store.game(id: gameID) {
-            VStack(spacing: 0) {
-                topBar(for: game)
+            // Hero and tabs stay pinned; only the tab content scrolls. The backdrop
+            // sits behind everything so it runs to the drawer's top edge, and the
+            // top bar floats over it.
+            ZStack(alignment: .top) {
+                DetailBackdrop(candidateURLs: backdropURLs(for: game))
 
-                Divider()
-
-                ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
                     VStack(alignment: .leading, spacing: 20) {
                         heroHeader(for: game)
 
                         if !game.isWishlisted {
                             detailTabBar
                         }
-
-                        Divider()
-
-                        if game.isWishlisted {
-                            MacAboutGameSection(game: game, store: store)
-                            Divider()
-                            platformsCard(for: game)
-                        } else {
-                            switch store.openedDetailTab {
-                            case .about:
-                                MacAboutGameSection(game: game, store: store)
-                            case .personal:
-                                personalSection(for: game)
-                            case .playNow:
-                                MacPlayNowEditorSection(game: game, store: store)
-                            }
-                        }
                     }
                     .padding(.horizontal, 24)
-                    .padding(.vertical, 20)
+                    .padding(.top, 40)
+                    .padding(.bottom, 8)
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            if game.isWishlisted {
+                                MacAboutGameSection(game: game, store: store, showMatchPicker: $showMatchPicker)
+                                Divider()
+                                platformsCard(for: game)
+                            } else {
+                                switch store.openedDetailTab {
+                                case .about:
+                                    MacAboutGameSection(game: game, store: store, showMatchPicker: $showMatchPicker)
+                                case .personal:
+                                    personalSection(for: game)
+                                case .playNow:
+                                    MacPlayNowEditorSection(game: game, store: store)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 24)
+                        .padding(.top, 12)
+                        .padding(.bottom, 24)
+                    }
+                    // Soft top edge so rows fade out under the pinned tabs instead of being cut.
+                    .mask {
+                        VStack(spacing: 0) {
+                            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 12)
+                            Color.black
+                        }
+                    }
                 }
+
+                topBar(for: game)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
             .background(Color(nsColor: .windowBackgroundColor))
             .confirmationDialog(
                 "Delete “\(game.title)”?",
@@ -134,169 +155,184 @@ struct GameDetailSheet: View {
         }
     }
 
+    /// Key art first (Steam library hero), then the first screenshot for non-Steam matches.
+    private func backdropURLs(for game: Game) -> [String] {
+        var urls: [String] = []
+        if let appID = game.steam?.appID {
+            urls.append("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/\(appID)/library_hero.jpg")
+        }
+        if let screenshot = game.effectiveAbout.screenshotURLs.first {
+            urls.append(screenshot)
+        }
+        return urls
+    }
+
     private func topBar(for game: Game) -> some View {
-        let activeDevices = store.definitions.devices.filter { game.associatedDeviceIDs.contains($0.id) }
+        let isEnriching = store.enrichingGameIDs.contains(game.id)
 
-        return HStack(spacing: 10) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(game.isWishlisted ? Color.blue : store.statusColor(for: game.personal.statusID))
-                    .frame(width: 7.5, height: 7.5)
-
-                Text(game.isWishlisted ? "Wishlist" : store.statusName(for: game.personal.statusID))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-
-                if !activeDevices.isEmpty {
-                    Text(activeDevices.map(\.name).joined(separator: " · "))
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
+        return HStack(spacing: 4) {
             Spacer(minLength: 8)
 
-            HStack(spacing: 4) {
+            if !game.isWishlisted {
+                Button {
+                    store.toggleFavorite(for: game.id)
+                } label: {
+                    Image(systemName: game.personal.favorite ? "heart.fill" : "heart")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(game.personal.favorite ? Color(red: 1, green: 0.18, blue: 0.33) : .secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .detailGlassCircle()
+                .help(game.personal.favorite ? "Remove from Favorites" : "Add to Favorites")
+            }
+
+            Menu {
+                if store.isInstalledLocally(game) {
+                    Button {
+                        store.launchInSteam(game)
+                    } label: {
+                        Label("Launch in Steam", systemImage: "play.fill")
+                    }
+                }
                 if !game.isWishlisted {
                     Button {
-                        store.toggleFavorite(for: game.id)
+                        store.startSession(for: game)
                     } label: {
-                        Image(systemName: game.personal.favorite ? "heart.fill" : "heart")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(game.personal.favorite ? .pink : .secondary)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
+                        Label("Start Session", systemImage: "hourglass")
                     }
-                    .buttonStyle(.plain)
-                    .help(game.personal.favorite ? "Remove from Favorites" : "Add to Favorites")
-                }
-
-                Menu {
-                    if store.isInstalledLocally(game) {
-                        Button {
-                            store.launchInSteam(game)
-                        } label: {
-                            Label("Launch in Steam", systemImage: "play.fill")
-                        }
-                    }
-                    if !game.isWishlisted {
-                        Button {
-                            store.startSession(for: game)
-                        } label: {
-                            Label("Start Session", systemImage: "hourglass")
-                        }
-                        Menu("Log Session") {
-                            Button("+ 15 min") { store.logManualPlaytime(minutes: 15, for: game.id) }
-                            Button("+ 30 min") { store.logManualPlaytime(minutes: 30, for: game.id) }
-                            Button("+ 1 hour") { store.logManualPlaytime(minutes: 60, for: game.id) }
-                            if (game.personal.manualPlaytimeMinutes ?? 0) > 0 {
-                                Divider()
-                                Button("Clear manual playtime", role: .destructive) {
-                                    store.clearManualPlaytime(for: game.id)
-                                }
+                    Menu("Log Session") {
+                        Button("+ 15 min") { store.logManualPlaytime(minutes: 15, for: game.id) }
+                        Button("+ 30 min") { store.logManualPlaytime(minutes: 30, for: game.id) }
+                        Button("+ 1 hour") { store.logManualPlaytime(minutes: 60, for: game.id) }
+                        if (game.personal.manualPlaytimeMinutes ?? 0) > 0 {
+                            Divider()
+                            Button("Clear manual playtime", role: .destructive) {
+                                store.clearManualPlaytime(for: game.id)
                             }
                         }
                     }
-                    Button {
-                        store.enrichAboutMetadata(for: game.id)
-                    } label: {
-                        Label("Refresh About Info", systemImage: "arrow.clockwise")
-                    }
-                    Divider()
-                    Button(game.personal.hidden ? "Unhide Game" : "Hide Game") {
-                        store.setHidden(!game.personal.hidden, for: game.id)
-                    }
-                    Button(role: .destructive) {
-                        confirmDelete = true
-                    } label: {
-                        Label("Delete Game…", systemImage: "trash")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("More actions")
-
+                Divider()
                 Button {
-                    closeDrawer()
+                    store.openedDetailTab = .about
+                    showMatchPicker = true
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .contentShape(Rectangle())
+                    Label("Fix Match…", systemImage: "magnifyingglass")
                 }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
-                .help("Close (Esc)")
+                Button {
+                    store.enrichAboutMetadata(for: game.id)
+                } label: {
+                    Label(isEnriching ? "Fetching Info…" : "Refresh Info", systemImage: "arrow.clockwise")
+                }
+                .disabled(isEnriching)
+                Divider()
+                Button(game.personal.hidden ? "Unhide Game" : "Hide Game") {
+                    store.setHidden(!game.personal.hidden, for: game.id)
+                }
+                Button(role: .destructive) {
+                    confirmDelete = true
+                } label: {
+                    Label("Delete Game…", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Circle())
             }
+            // `.button` + `.plain` keeps the 28 pt label frame; `.borderlessButton`
+            // shrinks the label to the glyph, so the glass circle came out smaller.
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .detailGlassCircle()
+            .help("More actions")
+
+            Button {
+                closeDrawer()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .detailGlassCircle()
+            .keyboardShortcut(.cancelAction)
+            .help("Close (Esc)")
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.top, 12)
     }
 
     private func heroHeader(for game: Game) -> some View {
         let about = game.effectiveAbout
         let owned = game.ownedPlatforms
+        let pills = about.heroPills
+        let glow = CoverImageCache.shared.auraColor(for: game.coverResource)
 
-        return HStack(alignment: .top, spacing: 16) {
+        return HStack(alignment: .center, spacing: 16) {
+            // Framed cover: a white mat plus two soft shadows tinted by the artwork.
             GameCoverArtwork(
                 title: game.title,
                 coverResource: game.coverResource,
-                cornerRadius: 10,
+                cornerRadius: 20,
                 maxPixelSize: 480
             )
-            .frame(width: 78)
-            .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+            .frame(width: 106)
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.white, lineWidth: 4)
+            }
+            .shadow(color: glow.opacity(0.3), radius: 11, y: 14)
+            .shadow(color: glow.opacity(0.22), radius: 27, y: 4)
 
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 12) {
                 Text(game.title)
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
 
                 HStack(spacing: 8) {
-                    if let year = about.releaseYear {
-                        Text(year)
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-
-                    if let playtime = game.formattedPlaytimeOrNil {
-                        if about.releaseYear != nil {
-                            Text("·")
-                                .foregroundStyle(.tertiary)
-                        }
-                        Text(playtime)
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-
                     if !owned.isEmpty {
-                        if about.releaseYear != nil || game.hasPlaytime {
-                            Text("·")
-                                .foregroundStyle(.tertiary)
-                        }
                         HStack(spacing: 10) {
                             ForEach(owned) { platform in
                                 HStack(spacing: 4) {
                                     Image(systemName: platform.symbolName)
                                     Text(platform.label)
                                 }
-                                .font(.caption.weight(.medium))
+                                .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.secondary)
                             }
                         }
                     }
+
+                    if let year = about.releaseYear {
+                        if !owned.isEmpty {
+                            Text("·")
+                                .foregroundStyle(.tertiary)
+                        }
+                        Text(year)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if let playtime = game.formattedPlaytimeOrNil {
+                        if !owned.isEmpty || about.releaseYear != nil {
+                            Text("·")
+                                .foregroundStyle(.tertiary)
+                        }
+                        Text(playtime)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .font(.system(size: 12))
 
                 HStack(spacing: 12) {
                     if !game.isWishlisted {
@@ -307,26 +343,46 @@ struct GameDetailSheet: View {
                                     store.setRating(game.personal.rating == value ? nil : value, for: game.id)
                                 } label: {
                                     Image(systemName: star <= game.wholeStars ? "star.fill" : "star")
-                                        .font(.system(size: 13.5))
-                                        .foregroundStyle(star <= game.wholeStars ? .orange : .secondary.opacity(0.32))
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(star <= game.wholeStars ? Color(red: 1, green: 0.55, blue: 0.16) : .secondary.opacity(0.32))
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
                     }
 
-                    if store.isInstalledLocally(game) {
-                        Button {
-                            store.launchInSteam(game)
-                        } label: {
-                            Label("Launch", systemImage: "play.fill")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(game.isWishlisted ? Color.blue : store.statusColor(for: game.personal.statusID))
+                            .frame(width: 8, height: 8)
+                        Text(game.isWishlisted ? "Wishlist" : store.statusName(for: game.personal.statusID))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
                     }
                 }
                 .padding(.top, 2)
+
+                if !pills.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 7) {
+                            ForEach(Array(pills.enumerated()), id: \.offset) { _, pill in
+                                HStack(spacing: 4) {
+                                    if let symbol = pill.symbol {
+                                        Image(systemName: symbol)
+                                    }
+                                    Text(pill.label)
+                                }
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
+                            }
+                        }
+                    }
+                    .scrollIndicators(.hidden)
+                    .bleedToDrawerEdge(.trailing)
+                }
             }
 
             Spacer(minLength: 0)
@@ -948,8 +1004,8 @@ private struct MacPlayNowEditorSection: View {
 private struct MacAboutGameSection: View {
     let game: Game
     let store: AppStore
+    @Binding var showMatchPicker: Bool
 
-    @State private var showMatchPicker = false
     @State private var matchQuery = ""
     @State private var suggestedMatches: [GameSearchSuggestion] = []
     @State private var isSearchingMatches = false
@@ -968,107 +1024,39 @@ private struct MacAboutGameSection: View {
         game.coverResource == nil || !about.hasRichMedia
     }
 
-    private var genreAndFeaturePills: [(label: String, symbol: String?)] {
-        var items: [(String, String?)] = []
-        for genre in about.genres.prefix(4) {
-            items.append((genre, nil))
-        }
-        for category in about.categories.prefix(2) {
-            let symbol = category.localizedStandardContains("single") ? "person.fill" :
-                (category.localizedStandardContains("co-op") || category.localizedStandardContains("multi") ? "person.2.fill" : "gamecontroller")
-            items.append((category, symbol))
-        }
-        return items
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            // 1. Genre & Feature Pills + Refresh Info button
-            HStack(spacing: 8) {
-                if !genreAndFeaturePills.isEmpty {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 7) {
-                            ForEach(Array(genreAndFeaturePills.enumerated()), id: \.offset) { _, pill in
-                                HStack(spacing: 4) {
-                                    if let symbol = pill.symbol {
-                                        Image(systemName: symbol)
-                                            .font(.caption2)
-                                    }
-                                    Text(pill.label)
-                                }
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.primary.opacity(0.06), in: Capsule())
-                            }
-                        }
-                    }
-                    .scrollIndicators(.hidden)
-                } else {
-                    Spacer()
-                }
-
-                Button {
-                    withAnimation(.snappy(duration: 0.2)) {
-                        showMatchPicker.toggle()
-                    }
-                    if showMatchPicker && suggestedMatches.isEmpty {
-                        loadInitialMatchSuggestions()
-                    }
-                } label: {
-                    Label(showMatchPicker ? "Hide matches" : "Fix match", systemImage: "magnifyingglass")
-                        .font(.caption.weight(.medium))
-                }
-                .controlSize(.small)
-
-                Button {
-                    store.enrichAboutMetadata(for: game.id)
-                } label: {
-                    HStack(spacing: 5) {
-                        if isEnriching {
-                            ProgressView()
-                                .controlSize(.mini)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.caption)
-                        }
-                        Text(isEnriching ? "Fetching…" : "Refresh info")
-                            .font(.caption.weight(.medium))
-                    }
-                }
-                .controlSize(.small)
-                .disabled(isEnriching)
-            }
-
             if showMatchPicker || (needsMatch && !isEnriching) {
                 matchSuggestionsCard
             }
 
-            // 2. 16:9 Screenshot Carousel (disk + memory cached)
+            overviewSection
+
+            // 16:9 screenshot carousel (disk + memory cached)
             if !about.screenshotURLs.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 12) {
                         ForEach(about.screenshotURLs, id: \.self) { rawURL in
                             CachedRemoteImage(urlString: rawURL, maxPixelSize: 640)
                                 .frame(width: 310, height: 174)
-                                .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                                .clipShape(.rect(cornerRadius: 20, style: .continuous))
                                 .overlay {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 20, style: .continuous)
                                         .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
                                 }
                         }
                     }
                 }
                 .scrollIndicators(.hidden)
+                .bleedToDrawerEdge()
             }
 
-            // 3. Critics Consensus Card (original verdict design + direct source link)
+            // Critics consensus card (verdict + direct source link)
             if let critic = about.criticSummary {
                 criticConsensusCard(critic: critic)
             }
 
-            // 4. Videos / Trailers Carousel (disk + memory cached thumbnails)
+            // Videos / trailers carousel (disk + memory cached thumbnails)
             if !about.videos.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Videos")
@@ -1102,7 +1090,7 @@ private struct MacAboutGameSection: View {
                                             .padding(10)
                                         }
                                         .frame(width: 240, height: 135)
-                                        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                                        .clipShape(.rect(cornerRadius: 20, style: .continuous))
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -1110,44 +1098,10 @@ private struct MacAboutGameSection: View {
                         }
                     }
                     .scrollIndicators(.hidden)
+                    .bleedToDrawerEdge()
                 }
             }
 
-            // 5. Overview & Facts
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Overview")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-
-                Text(about.summary ?? "No description saved yet.")
-                    .font(.body)
-                    .foregroundStyle(.primary.opacity(0.88))
-                    .fixedSize(horizontal: false, vertical: true)
-
-                HStack(spacing: 16) {
-                    if let year = about.releaseYear {
-                        factItem("Released", value: year)
-                    }
-                    if !about.developers.isEmpty {
-                        factItem("Developer", value: about.developers.joined(separator: ", "))
-                    }
-                    if !about.publishers.isEmpty && about.publishers != about.developers {
-                        factItem("Publisher", value: about.publishers.joined(separator: ", "))
-                    }
-                    if let sourceLabel = about.sourceLabel {
-                        factItem("Sources", value: sourceLabel)
-                    }
-                }
-                .padding(.top, 4)
-
-                if let rawURL = about.storeURL, let storeURL = URL(string: rawURL) {
-                    Link(destination: storeURL) {
-                        Label("Open on Steam Store", systemImage: "arrow.up.right.square")
-                            .font(.callout.weight(.medium))
-                    }
-                    .padding(.top, 2)
-                }
-            }
         }
         .task(id: game.id) {
             showMatchPicker = false
@@ -1161,12 +1115,54 @@ private struct MacAboutGameSection: View {
                 loadInitialMatchSuggestions()
             }
         }
+        .onChange(of: showMatchPicker) { _, isShown in
+            if isShown && suggestedMatches.isEmpty {
+                loadInitialMatchSuggestions()
+            }
+        }
         .onChange(of: matchQuery) { _, newValue in
             guard showMatchPicker || needsMatch else { return }
             scheduleCustomMatchSearch(newValue)
         }
         .onDisappear {
             matchSearchTask?.cancel()
+        }
+    }
+
+    private var overviewSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Overview")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Text(about.summary ?? "No description saved yet.")
+                .font(.body)
+                .foregroundStyle(.primary.opacity(0.88))
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 24) {
+                if let year = about.releaseYear {
+                    factItem("Released", value: year)
+                }
+                if !about.developers.isEmpty {
+                    factItem("Developer", value: about.developers.joined(separator: ", "))
+                }
+                if !about.publishers.isEmpty && about.publishers != about.developers {
+                    factItem("Publisher", value: about.publishers.joined(separator: ", "))
+                }
+                if let sourceLabel = about.sourceLabel {
+                    factItem("Sources", value: sourceLabel)
+                }
+            }
+            .padding(.top, 4)
+
+            if let rawURL = about.storeURL, let storeURL = URL(string: rawURL) {
+                Link(destination: storeURL) {
+                    Label("Open on Steam Store", systemImage: "arrow.up.right.square")
+                        .font(.callout.weight(.medium))
+                }
+                .padding(.top, 2)
+            }
         }
     }
 
@@ -1187,6 +1183,21 @@ private struct MacAboutGameSection: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Color.primary.opacity(0.06), in: Capsule())
+                if showMatchPicker {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            showMatchPicker = false
+                        }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 20, height: 20)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Hide matches")
+                }
             }
 
             HStack(spacing: 8) {
@@ -1346,27 +1357,24 @@ private struct MacAboutGameSection: View {
     private func criticConsensusCard(critic: CriticReviewSummary) -> some View {
         let verdict = critic.verdict
         let tone = verdictColor(verdict)
-        let ratio = max(0, min(1, Double(critic.score) / 100.0))
 
         return VStack(spacing: 0) {
-            // Editorial verdict header
+            // Editorial verdict header: a bare colored glyph, no tile.
             HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(tone.opacity(0.14))
-                        .frame(width: 40, height: 40)
+                HStack(spacing: 4) {
                     Image(systemName: verdict.symbolName)
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.system(size: 28, weight: .semibold))
                         .foregroundStyle(tone)
-                }
+                        .frame(width: 40, height: 40)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verdict.label)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.primary)
-                    Text(verdict.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verdict.label)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.primary)
+                        Text(verdict.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Spacer()
@@ -1378,74 +1386,32 @@ private struct MacAboutGameSection: View {
                     .padding(.vertical, 4)
                     .background(Color.primary.opacity(0.06), in: Capsule())
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-
-            Divider()
+            .padding(.bottom, 12)
 
             // Score + Recommend split (Rotten Tomatoes–style scanability)
             HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(critic.score, format: .number)
-                            .font(.system(size: 28, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.primary)
-                        Text("/ 100")
-                            .font(.caption.weight(.medium).monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                    }
-
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(Color.primary.opacity(0.08))
-                            Capsule()
-                                .fill(tone)
-                                .frame(width: geo.size.width * ratio)
-                        }
-                    }
-                    .frame(height: 5)
-
-                    Text("Critic Score")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                criticMetric(
+                    value: Text(critic.score, format: .number),
+                    suffix: "/ 100",
+                    label: "Critic Score",
+                    ratio: Double(critic.score) / 100.0,
+                    fill: tone
+                )
+                .padding(.trailing, critic.recommendPercent == nil ? 0 : 12)
 
                 if let rec = critic.recommendPercent {
-                    Divider()
-                        .frame(height: 56)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("\(rec)%")
-                            .font(.system(size: 28, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.primary)
-
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule()
-                                    .fill(Color.primary.opacity(0.08))
-                                Capsule()
-                                    .fill(tone.opacity(0.75))
-                                    .frame(width: geo.size.width * max(0, min(1, Double(rec) / 100.0)))
-                            }
-                        }
-                        .frame(height: 5)
-
-                        Text("Critics Recommend")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
+                    criticMetric(
+                        value: Text("\(rec)%"),
+                        suffix: nil,
+                        label: "Critics Recommend",
+                        ratio: Double(rec) / 100.0,
+                        fill: tone.opacity(0.75)
+                    )
+                    .padding(.leading, 12)
                 }
             }
 
             if let destination = critic.resolvedURL(for: game.title) {
-                Divider()
                 Link(destination: destination) {
                     HStack {
                         Text("Read critic reviews on \(critic.sourceName)")
@@ -1454,27 +1420,63 @@ private struct MacAboutGameSection: View {
                         Image(systemName: "arrow.up.right")
                             .font(.caption.weight(.semibold))
                     }
-                    .foregroundStyle(tone)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .foregroundStyle(Color.primary.opacity(0.62))
+                    .padding(.top, 16)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(16)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
         }
     }
 
+    private func criticMetric(value: Text, suffix: String?, label: String, ratio: Double, fill: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                value
+                    .font(.system(size: 28, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.primary)
+                if let suffix {
+                    Text(suffix)
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.08))
+                    Capsule()
+                        .fill(fill)
+                        .frame(width: geo.size.width * max(0, min(1, ratio)))
+                }
+            }
+            .frame(height: 5)
+
+            Text(label)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func verdictColor(_ verdict: CriticVerdict) -> Color {
         switch verdict {
-        case .certifiedHit: Color(red: 0.88, green: 0.24, blue: 0.19)
-        case .freshPick: Color(red: 0.13, green: 0.62, blue: 0.36)
-        case .mixed: Color(red: 0.84, green: 0.53, blue: 0.10)
-        case .rough: Color.secondary
+        case .certifiedHit: Color(red: 0.96, green: 0.73, blue: 0.40)
+        case .freshPick: Color(red: 0.35, green: 0.84, blue: 0.36)
+        case .mixed: Color(red: 0.19, green: 0.30, blue: 0.88)
+        // Warm gray that stays readable on both light and dark card backgrounds.
+        case .rough: Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor(red: 0.64, green: 0.60, blue: 0.59, alpha: 1)
+                : NSColor(red: 0.38, green: 0.35, blue: 0.34, alpha: 1)
+        })
         }
     }
 
@@ -1487,6 +1489,102 @@ private struct MacAboutGameSection: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
+        }
+    }
+}
+
+// MARK: - Drawer chrome helpers
+
+private extension GameAboutMetadata {
+    /// Genre and play-mode pills shown under the hero title.
+    var heroPills: [(label: String, symbol: String?)] {
+        var items: [(String, String?)] = []
+        for genre in genres.prefix(4) {
+            items.append((genre, nil))
+        }
+        for category in categories.prefix(2) {
+            let symbol = category.localizedStandardContains("single") ? "person.fill" :
+                (category.localizedStandardContains("co-op") || category.localizedStandardContains("multi") ? "person.2.fill" : "gamecontroller")
+            items.append((category, symbol))
+        }
+        return items
+    }
+}
+
+/// Faded key art behind the drawer's hero. Tries each URL in order and shows
+/// nothing when none loads, so the drawer falls back to its plain background.
+private struct DetailBackdrop: View {
+    let candidateURLs: [String]
+
+    @State private var image: NSImage?
+
+    private static let height: CGFloat = 600
+    private static let maxPixelSize = 1400
+
+    var body: some View {
+        let background = Color(nsColor: .windowBackgroundColor)
+
+        Color.clear
+            .frame(height: Self.height)
+            .frame(maxWidth: .infinity)
+            .overlay(alignment: .top) {
+                if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(height: Self.height, alignment: .top)
+                        .transition(.opacity)
+                }
+            }
+            .clipped()
+            .overlay {
+                LinearGradient(
+                    stops: [
+                        .init(color: background.opacity(0.5), location: 0),
+                        .init(color: background, location: 0.62)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: candidateURLs) {
+                image = nil
+                for url in candidateURLs {
+                    var loaded = RemoteMediaImageCache.shared.cachedImage(for: url, maxPixelSize: Self.maxPixelSize)
+                    if loaded == nil {
+                        loaded = await RemoteMediaImageCache.shared.loadImage(for: url, maxPixelSize: Self.maxPixelSize)
+                    }
+                    if let loaded {
+                        guard !Task.isCancelled else { return }
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            image = loaded
+                        }
+                        return
+                    }
+                }
+            }
+    }
+}
+
+private extension View {
+    /// Lets a horizontal scroller run under the drawer's 24 pt side padding, so items
+    /// slide to the drawer edge instead of being cut at the content column.
+    /// The content margin keeps the first and last item aligned with the column.
+    func bleedToDrawerEdge(_ edges: Edge.Set = .horizontal) -> some View {
+        contentMargins(edges, 24, for: .scrollContent)
+            .padding(edges, -24)
+    }
+
+    /// Circular Liquid Glass button chrome on macOS 26; thin material before that.
+    @ViewBuilder
+    func detailGlassCircle() -> some View {
+        if #available(macOS 26.0, *) {
+            glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.5))
         }
     }
 }

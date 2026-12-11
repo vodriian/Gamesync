@@ -44,9 +44,9 @@ public enum StorePlatform: String, CaseIterable, Identifiable, Hashable, Codable
 
     public var symbolName: String {
         switch self {
-        case .steam: "gamecontroller"
-        case .nintendoSwitch: "dpad"
-        case .ps5: "tv"
+        case .steam: "dpad.fill"
+        case .nintendoSwitch: "formfitting.gamecontroller.fill"
+        case .ps5: "playstation.logo"
         }
     }
 
@@ -664,7 +664,7 @@ public enum CriticVerdict: String, Hashable, Codable, Sendable {
         switch self {
         case .certifiedHit: "flame.fill"
         case .freshPick: "checkmark.seal.fill"
-        case .mixed: "scale.3d"
+        case .mixed: "eyes"
         case .rough: "hand.thumbsdown.fill"
         }
     }
