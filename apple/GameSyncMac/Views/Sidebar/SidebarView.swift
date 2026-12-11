@@ -3,15 +3,42 @@ import SwiftUI
 
 struct SidebarView: View {
     @Bindable var store: AppStore
-    @State private var collectionsExpanded = true
-    @State private var smartExpanded = false
-    @State private var expandedSmartKinds: Set<SmartKind> = [.device, .genre]
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    // Expansion is local UI state for this Mac, so it lives in UserDefaults and
+    // does not sync with the library. Defaults: sections open, Smart groups closed.
+    @AppStorage("sidebar.collectionsExpanded") private var collectionsExpanded = true
+    @AppStorage("sidebar.smartExpanded") private var smartExpanded = true
+    /// Comma-separated `SmartKind` raw values of the open Smart groups.
+    @AppStorage("sidebar.expandedSmartKinds") private var expandedSmartKindsRaw = ""
     @State private var showingNewCollectionPopover = false
     @State private var newCollectionName = ""
     @State private var renamingCollection: GameCollection?
     @State private var renameCollectionText = ""
     @State private var renamingTag: RenamingTag?
     @State private var renameTagText = ""
+
+    private var motionDisabled: Bool {
+        store.reduceMotionOverride || systemReduceMotion
+    }
+
+    private var expandedSmartKinds: Set<SmartKind> {
+        Set(expandedSmartKindsRaw.split(separator: ",").compactMap { SmartKind(rawValue: String($0)) })
+    }
+
+    private func smartKindBinding(_ kind: SmartKind) -> Binding<Bool> {
+        Binding(
+            get: { expandedSmartKinds.contains(kind) },
+            set: { isOpen in
+                var kinds = expandedSmartKinds
+                if isOpen { kinds.insert(kind) } else { kinds.remove(kind) }
+                // Keep a stable order so the stored value does not churn.
+                expandedSmartKindsRaw = SmartKind.allCases
+                    .filter(kinds.contains)
+                    .map(\.rawValue)
+                    .joined(separator: ",")
+            }
+        )
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,13 +67,14 @@ struct SidebarView: View {
                     }
                 }
 
-                Section(isExpanded: $collectionsExpanded) {
-                    if store.definitions.collections.isEmpty {
+                Section {
+                    // Rows stay in a ForEach so collapse and expand animate as row removals.
+                    if collectionsExpanded && store.definitions.collections.isEmpty {
                         Text("No collections yet")
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                     } else {
-                        ForEach(store.definitions.collections) { collection in
+                        ForEach(collectionsExpanded ? store.definitions.collections : []) { collection in
                             let scope = LibraryScope.collection(collection.id)
                             scopeRow(
                                 scope,
@@ -67,40 +95,26 @@ struct SidebarView: View {
                         }
                     }
                 } header: {
-                    HStack {
-                        Text("Collections")
-                        Spacer()
-                        Button {
+                    SidebarSectionHeader(
+                        title: "Collections",
+                        isExpanded: $collectionsExpanded,
+                        motionDisabled: motionDisabled,
+                        pinsControls: showingNewCollectionPopover
+                    ) {
+                        SidebarAddButton(help: "New collection") {
                             newCollectionName = ""
                             showingNewCollectionPopover = true
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .semibold))
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                        .help("New collection")
                         .popover(isPresented: $showingNewCollectionPopover, arrowEdge: .trailing) {
                             newCollectionPopover
                         }
                     }
                 }
 
-                Section(isExpanded: $smartExpanded) {
-                    ForEach(store.smartGroups) { group in
+                Section {
+                    ForEach(smartExpanded ? store.smartGroups : []) { group in
                         if !group.items.isEmpty {
-                            DisclosureGroup(
-                                isExpanded: Binding(
-                                    get: { expandedSmartKinds.contains(group.kind) },
-                                    set: { isOpen in
-                                        if isOpen {
-                                            expandedSmartKinds.insert(group.kind)
-                                        } else {
-                                            expandedSmartKinds.remove(group.kind)
-                                        }
-                                    }
-                                )
-                            ) {
+                            DisclosureGroup(isExpanded: smartKindBinding(group.kind)) {
                                 ForEach(group.items) { item in
                                     let scope = LibraryScope.smart(item.rule)
                                     HStack(spacing: 8) {
@@ -128,11 +142,16 @@ struct SidebarView: View {
                             } label: {
                                 Label(group.kind.label, systemImage: group.kind.symbolName)
                                     .font(.callout)
+                                    .listItemTint(.monochrome)
                             }
                         }
                     }
                 } header: {
-                    Text("Smart")
+                    SidebarSectionHeader(
+                        title: "Smart",
+                        isExpanded: $smartExpanded,
+                        motionDisabled: motionDisabled
+                    )
                 }
             }
             .listStyle(.sidebar)
@@ -199,9 +218,12 @@ struct SidebarView: View {
         }
     }
 
+    // Rows use `.listItemTint(.monochrome)` for gray icons instead of the accent
+    // tint. The modifier must sit on each row; on the List it has no effect.
     private func sidebarRow(destination: SidebarDestination, title: String, symbol: String) -> some View {
         Label(title, systemImage: symbol)
             .tag(destination)
+            .listItemTint(.monochrome)
     }
 
     private var playNowRow: some View {
@@ -221,6 +243,7 @@ struct SidebarView: View {
             }
         }
         .tag(SidebarDestination.playNow)
+        .listItemTint(.monochrome)
     }
 
     private var duplicatesRow: some View {
@@ -237,6 +260,7 @@ struct SidebarView: View {
             }
         }
         .tag(SidebarDestination.duplicates)
+        .listItemTint(.monochrome)
     }
 
     private func scopeRow(
@@ -258,6 +282,7 @@ struct SidebarView: View {
             }
         }
         .tag(SidebarDestination.scope(scope))
+        .listItemTint(.monochrome)
     }
 
     private var sidebarFooter: some View {
