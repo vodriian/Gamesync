@@ -11,7 +11,7 @@ private enum IOSDetailTab: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .about: "About"
-        case .personal: "Personal"
+        case .personal: "Library"
         case .playNow: "Play now"
         }
     }

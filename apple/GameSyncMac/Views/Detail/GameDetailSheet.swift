@@ -3,15 +3,68 @@ import SwiftUI
 
 /// Floating right-hand side drawer for game details:
 /// Clean top chrome (`status · devices ... ♡ ⋯ ×`), compact hero header with cover,
-/// segmented `About | Personal | Play now` tabs, and generous single-column scrolling.
+/// segmented `About | Library | Play now` tabs, and generous single-column scrolling.
 struct GameDetailSheet: View {
     let gameID: UUID
     @Bindable var store: AppStore
     var onClose: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Namespace private var detailTabNamespace
     @State private var newTagText = ""
+    @State private var isAddingCollection = false
+    @State private var newCollectionText = ""
+    @State private var isHoveringAddCollection = false
+    @FocusState private var isCollectionFieldFocused: Bool
     @State private var confirmDelete = false
+
+    private var motionDisabled: Bool {
+        store.reduceMotionOverride || systemReduceMotion
+    }
+
+    private var detailTabBar: some View {
+        HStack(spacing: 2) {
+            ForEach(GameDetailTab.allCases) { tab in
+                let isSelected = store.openedDetailTab == tab
+                Button {
+                    if motionDisabled {
+                        store.openedDetailTab = tab
+                    } else {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            store.openedDetailTab = tab
+                        }
+                    }
+                } label: {
+                    Text(tab.label)
+                        .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 5)
+                        .background {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color(nsColor: .controlBackgroundColor))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                                    }
+                                    .shadow(color: Color.black.opacity(0.07), radius: 1.5, x: 0, y: 0.5)
+                                    .matchedGeometryEffect(id: "detailActiveTab", in: detailTabNamespace)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(
+            Color.primary.opacity(0.06),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+    }
 
     private func closeDrawer() {
         if let onClose {
@@ -33,13 +86,7 @@ struct GameDetailSheet: View {
                         heroHeader(for: game)
 
                         if !game.isWishlisted {
-                            Picker("Section", selection: $store.openedDetailTab) {
-                                ForEach(GameDetailTab.allCases) { tab in
-                                    Text(tab.label).tag(tab)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
+                            detailTabBar
                         }
 
                         Divider()
@@ -238,11 +285,14 @@ struct GameDetailSheet: View {
                             Text("·")
                                 .foregroundStyle(.tertiary)
                         }
-                        HStack(spacing: 5) {
+                        HStack(spacing: 10) {
                             ForEach(owned) { platform in
-                                Label(platform.label, systemImage: platform.symbolName)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 4) {
+                                    Image(systemName: platform.symbolName)
+                                    Text(platform.label)
+                                }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -373,36 +423,91 @@ struct GameDetailSheet: View {
             platformsCard(for: game)
 
             // 4. Compact Collections & Tags
-            if !store.definitions.collections.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Collections")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Collections")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
 
-                    HStack(spacing: 8) {
-                        ForEach(store.definitions.collections) { col in
-                            let active = game.personal.collectionIDs.contains(col.id)
-                            Button {
-                                store.toggleCollection(col.id, for: game.id)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    if active {
-                                        Image(systemName: "checkmark")
-                                            .font(.caption2.bold())
-                                    }
-                                    Text(col.name)
+                FlowLayout(spacing: 8, lineSpacing: 8) {
+                    ForEach(store.definitions.collections) { col in
+                        let active = game.personal.collectionIDs.contains(col.id)
+                        Button {
+                            store.toggleCollection(col.id, for: game.id)
+                        } label: {
+                            HStack(spacing: 4) {
+                                if active {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption2.bold())
                                 }
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .foregroundStyle(active ? Color.accentColor : Color.secondary)
-                                .background(
-                                    active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05),
-                                    in: Capsule()
-                                )
+                                Text(col.name)
+                            }
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                            .background(
+                                active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05),
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if isAddingCollection {
+                        HStack(spacing: 4) {
+                            TextField("New collection…", text: $newCollectionText)
+                                .textFieldStyle(.plain)
+                                .font(.caption)
+                                .frame(minWidth: 100, maxWidth: 150)
+                                .focused($isCollectionFieldFocused)
+                                .onSubmit {
+                                    commitInlineCollection(for: game.id)
+                                }
+                                .onExitCommand {
+                                    cancelInlineCollection()
+                                }
+                            Button {
+                                cancelInlineCollection()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
+                            .help("Cancel")
                         }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color(nsColor: .textBackgroundColor), in: Capsule())
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
+                        }
+                        .onChange(of: isCollectionFieldFocused) { _, focused in
+                            if !focused && newCollectionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                isAddingCollection = false
+                            }
+                        }
+                    } else {
+                        Button {
+                            newCollectionText = ""
+                            isAddingCollection = true
+                            isCollectionFieldFocused = true
+                        } label: {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.system(size: 18, weight: .regular))
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(
+                                    Color(nsColor: .controlBackgroundColor),
+                                    isHoveringAddCollection ? AnyShapeStyle(.primary.opacity(0.65)) : AnyShapeStyle(.secondary)
+                                )
+                                .frame(width: 24, height: 24)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { isHoveringAddCollection = $0 }
+                        .help("New collection")
+                        .accessibilityLabel("New collection")
                     }
                 }
             }
@@ -412,28 +517,40 @@ struct GameDetailSheet: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
 
-                HStack(spacing: 6) {
-                    ForEach(game.personal.tags, id: \.self) { tag in
-                        HStack(spacing: 4) {
-                            Text(tag)
-                                .font(.caption)
-                            Button {
-                                store.removeTag(tag, from: game.id)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 8, weight: .bold))
-                            }
-                            .buttonStyle(.plain)
+                let allTags = store.allPersonalTags
+                FlowLayout(spacing: 6, lineSpacing: 6) {
+                    ForEach(allTags, id: \.self) { tag in
+                        let active = game.personal.tags.contains {
+                            $0.caseInsensitiveCompare(tag) == .orderedSame
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        Button {
+                            store.toggleTag(tag, for: game.id)
+                        } label: {
+                            HStack(spacing: 4) {
+                                if active {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption2.bold())
+                                }
+                                Text(tag)
+                            }
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                            .background(
+                                active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05),
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     TextField("Add tag…", text: $newTagText)
                         .textFieldStyle(.plain)
                         .font(.caption)
                         .frame(width: 96)
+                        .padding(.vertical, 5)
+                        .padding(.horizontal, 4)
                         .onSubmit {
                             store.addTag(newTagText, to: game.id)
                             newTagText = ""
@@ -464,6 +581,22 @@ struct GameDetailSheet: View {
                 }
             }
         }
+    }
+
+    private func commitInlineCollection(for gameID: UUID) {
+        let trimmed = newCollectionText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            store.createCollection(named: trimmed, addingTo: gameID, navigate: false)
+        }
+        newCollectionText = ""
+        isAddingCollection = false
+        isCollectionFieldFocused = false
+    }
+
+    private func cancelInlineCollection() {
+        newCollectionText = ""
+        isAddingCollection = false
+        isCollectionFieldFocused = false
     }
 
     private func platformsCard(for game: Game) -> some View {

@@ -35,7 +35,7 @@ enum GameDetailTab: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .about: "About"
-        case .personal: "Personal"
+        case .personal: "Library"
         case .playNow: "Play now"
         }
     }
@@ -489,6 +489,31 @@ final class AppStore {
         guard games[index].personal.notes != notes else { return }
         games[index].personal.notes = notes
         persistGame(games[index])
+    }
+
+    /// Unique personal tags across the library, sorted alphabetically for stable chip positions.
+    var allPersonalTags: [String] {
+        var seen: [String: String] = [:]
+        for game in games {
+            for tag in game.personal.tags {
+                let key = tag.lowercased()
+                if seen[key] == nil {
+                    seen[key] = tag
+                }
+            }
+        }
+        return seen.values.sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
+    }
+
+    func toggleTag(_ tag: String, for gameID: UUID) {
+        guard let current = game(id: gameID) else { return }
+        if let existing = current.personal.tags.first(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+            removeTag(existing, from: gameID)
+        } else {
+            addTag(tag, to: gameID)
+        }
     }
 
     func addTag(_ rawTag: String, to gameID: UUID) {
@@ -1519,16 +1544,36 @@ final class AppStore {
 
     // MARK: - Collection management (SQLite + UndoManager)
 
-    func createCollection(named rawName: String) {
+    @discardableResult
+    func createCollection(
+        named rawName: String,
+        addingTo gameID: UUID? = nil,
+        navigate: Bool = true
+    ) -> GameCollection? {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
+        guard !name.isEmpty else { return nil }
+        if let existing = definitions.collections.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            if let gameID, let current = game(id: gameID), !current.personal.collectionIDs.contains(existing.id) {
+                toggleCollection(existing.id, for: gameID)
+            }
+            if navigate {
+                destination = .scope(.collection(existing.id))
+            }
+            return existing
+        }
         let previous = definitions
         let collection = GameCollection(name: name)
         definitions.collections.append(collection)
         persistDefinitions()
         registerDefinitionsUndo(previous: previous, actionName: "Create Collection")
-        destination = .scope(.collection(collection.id))
+        if let gameID {
+            toggleCollection(collection.id, for: gameID)
+        }
+        if navigate {
+            destination = .scope(.collection(collection.id))
+        }
         pushToast(title: "Collection created", detail: name)
+        return collection
     }
 
     func renameCollection(id: UUID, to rawName: String) {

@@ -105,7 +105,10 @@ private struct BoardColumnView: View {
             ScrollView {
                 LazyVStack(spacing: 10) {
                     ForEach(games) { game in
-                        BoardCardRow(game: game) {
+                        let devices = store.definitions.devices.filter {
+                            game.associatedDeviceIDs.contains($0.id)
+                        }
+                        BoardCardRow(game: game, devices: devices) {
                             store.openedGameID = game.id
                         }
                         .draggable("game:\(game.id.uuidString)")
@@ -175,6 +178,7 @@ private struct BoardColumnView: View {
 
 private struct BoardCardRow: View {
     let game: Game
+    let devices: [GamingDevice]
     let onOpen: () -> Void
 
     var body: some View {
@@ -206,10 +210,16 @@ private struct BoardCardRow: View {
                             }
                         }
 
-                        if game.playtimeMinutes > 0 {
-                            Text(game.formattedPlaytime)
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.tertiary)
+                        if !devices.isEmpty {
+                            HStack(spacing: 5) {
+                                ForEach(devices) { device in
+                                    Image(systemName: device.symbolName)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .help(device.name)
+                                        .accessibilityLabel(device.name)
+                                }
+                            }
                         }
 
                         Spacer()
