@@ -115,6 +115,10 @@ final class AppStore {
     var openedDetailTab: GameDetailTab = .about
     var enrichingGameIDs: Set<UUID> = []
     private var attemptedMetadataGameIDs: Set<UUID> = []
+    var isEnrichingLibrary = false
+    var libraryEnrichmentProgress: String?
+    var libraryEnrichmentFraction: Double = 0
+    @ObservationIgnored private var libraryEnrichmentTask: Task<Void, Never>?
 
     // Presentation & filtering
     var filter = LibraryFilter()
@@ -173,6 +177,9 @@ final class AppStore {
         }
     }
     var syncAPIKeysViaICloud = false {
+        didSet { persistPreferencesIfReady() }
+    }
+    var readdDeletedSteamGamesOnSync = false {
         didSet { persistPreferencesIfReady() }
     }
 
@@ -419,6 +426,131 @@ final class AppStore {
         }
     }
 
+    func renameTag(from oldTag: String, to rawNewTag: String) {
+        let newTag = rawNewTag.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !newTag.isEmpty, newTag != oldTag else { return }
+
+        let previousDefs = definitions
+        let previousGames = games
+        var personalChanged: [Game] = []
+        var metadataOnlyChanged: [Game] = []
+
+        for idx in games.indices {
+            var didChangePersonal = false
+            var didChangeSteam = false
+
+            if games[idx].personal.tags.contains(where: { $0.caseInsensitiveCompare(oldTag) == .orderedSame }) {
+                games[idx].personal.tags = Self.replacingTag(in: games[idx].personal.tags, oldTag: oldTag, newTag: newTag)
+                didChangePersonal = true
+            }
+
+            if let storeTags = games[idx].steam?.storeTags,
+               storeTags.contains(where: { $0.caseInsensitiveCompare(oldTag) == .orderedSame }) {
+                games[idx].steam?.storeTags = Self.replacingTag(in: storeTags, oldTag: oldTag, newTag: newTag)
+                didChangeSteam = true
+            }
+
+            if didChangePersonal {
+                personalChanged.append(games[idx])
+            } else if didChangeSteam {
+                metadataOnlyChanged.append(games[idx])
+            }
+        }
+
+        guard !personalChanged.isEmpty || !metadataOnlyChanged.isEmpty else { return }
+
+        if destination == .scope(.smart(.tag(oldTag))) {
+            destination = .scope(.smart(.tag(newTag)))
+        }
+
+        do {
+            if !personalChanged.isEmpty {
+                try database?.upsertGames(personalChanged, markPersonalDirty: true)
+                cloudCoordinator?.schedulePushForDirtyRecords()
+            }
+            if !metadataOnlyChanged.isEmpty {
+                try database?.upsertGames(metadataOnlyChanged, markPersonalDirty: false)
+            }
+        } catch {
+            pushToast(kind: .warning, title: "Save failed", detail: error.localizedDescription)
+        }
+
+        undoManager.registerUndo(withTarget: self) { target in
+            target.restoreCollectionsAndGames(definitions: previousDefs, games: previousGames, actionName: "Rename Tag")
+        }
+        undoManager.setActionName("Rename Tag")
+        pushToast(title: "Renamed tag", detail: "\(oldTag) → \(newTag)")
+    }
+
+    func deleteTag(_ tag: String) {
+        let previousDefs = definitions
+        let previousGames = games
+        var personalChanged: [Game] = []
+        var metadataOnlyChanged: [Game] = []
+
+        for idx in games.indices {
+            var didChangePersonal = false
+            var didChangeSteam = false
+
+            if games[idx].personal.tags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+                games[idx].personal.tags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame }
+                didChangePersonal = true
+            }
+
+            if let storeTags = games[idx].steam?.storeTags,
+               storeTags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+                games[idx].steam?.storeTags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame }
+                didChangeSteam = true
+            }
+
+            if didChangePersonal {
+                personalChanged.append(games[idx])
+            } else if didChangeSteam {
+                metadataOnlyChanged.append(games[idx])
+            }
+        }
+
+        guard !personalChanged.isEmpty || !metadataOnlyChanged.isEmpty else { return }
+
+        if destination == .scope(.smart(.tag(tag))) {
+            destination = .scope(.all)
+        }
+
+        do {
+            if !personalChanged.isEmpty {
+                try database?.upsertGames(personalChanged, markPersonalDirty: true)
+                cloudCoordinator?.schedulePushForDirtyRecords()
+            }
+            if !metadataOnlyChanged.isEmpty {
+                try database?.upsertGames(metadataOnlyChanged, markPersonalDirty: false)
+            }
+        } catch {
+            pushToast(kind: .warning, title: "Save failed", detail: error.localizedDescription)
+        }
+
+        undoManager.registerUndo(withTarget: self) { target in
+            target.restoreCollectionsAndGames(definitions: previousDefs, games: previousGames, actionName: "Delete Tag")
+        }
+        undoManager.setActionName("Delete Tag")
+        pushToast(title: "Tag deleted", detail: tag)
+    }
+
+    private static func replacingTag(in tags: [String], oldTag: String, newTag: String) -> [String] {
+        var result: [String] = []
+        var insertedNew = false
+        for existing in tags {
+            if existing.caseInsensitiveCompare(oldTag) == .orderedSame || existing.caseInsensitiveCompare(newTag) == .orderedSame {
+                if !insertedNew {
+                    result.append(newTag)
+                    insertedNew = true
+                }
+            } else {
+                result.append(existing)
+            }
+        }
+        return result
+    }
+
     func toggleCollection(_ collectionID: UUID, for gameID: UUID) {
         mutateGame(id: gameID, actionName: "Update Collections") { game in
             if let existing = game.personal.collectionIDs.firstIndex(of: collectionID) {
@@ -526,17 +658,13 @@ final class AppStore {
                     cloudCoordinator?.schedulePushForDirtyRecords()
                 }
 
-                if updated.coverResource == nil, let coverURLString = enriched.coverImageURL, let url = URL(string: coverURLString) {
-                    if let (data, resp) = try? await URLSession.shared.data(from: url),
-                       let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty {
-                        let safeName = "meta_\(gameID.uuidString.lowercased()).jpg"
-                        let dest = coversDir.appendingPathComponent(safeName)
-                        if (try? data.write(to: dest, options: .atomic)) != nil,
-                           let refreshIdx = games.firstIndex(where: { $0.id == gameID }) {
-                            games[refreshIdx].coverResource = "local:\(safeName)"
-                            try? database?.upsertGame(games[refreshIdx], markPersonalDirty: false)
-                        }
-                    }
+                if updated.coverResource == nil {
+                    await downloadEnrichedCover(
+                        gameID: gameID,
+                        steamAppID: enriched.discoveredSteamAppID,
+                        coverURLString: enriched.coverImageURL,
+                        coversDir: coversDir
+                    )
                 }
 
                 if !silent {
@@ -546,6 +674,161 @@ final class AppStore {
                 if !silent {
                     pushToast(kind: .warning, title: "No metadata found", detail: error.localizedDescription)
                 }
+            }
+        }
+    }
+
+    var gamesNeedingMetadataCount: Int {
+        games.filter { game in
+            !game.personal.hidden && (game.coverResource == nil || !game.effectiveAbout.hasRichMedia)
+        }.count
+    }
+
+    func enrichMissingLibraryMetadata(onlyGameIDs: Set<UUID>? = nil, silentStart: Bool = false) {
+        guard !isEnrichingLibrary else { return }
+        let targets = games.filter { game in
+            if let onlyGameIDs, !onlyGameIDs.contains(game.id) { return false }
+            return !game.personal.hidden && (game.coverResource == nil || !game.effectiveAbout.hasRichMedia)
+        }
+        guard !targets.isEmpty else {
+            if !silentStart {
+                pushToast(kind: .info, title: "Everything looks complete", detail: "All games already have covers and details.")
+            }
+            return
+        }
+
+        isEnrichingLibrary = true
+        libraryEnrichmentFraction = 0
+        libraryEnrichmentProgress = "0 / \(targets.count)"
+        let country = storeCountry
+        let rawgKey = readSecret(.rawgAPIKey)
+        let igdbID = readSecret(.igdbClientID)
+        let igdbSecret = readSecret(.igdbClientSecret)
+        let coversDir = AppStoragePaths.coversDirectory
+
+        libraryEnrichmentTask = Task {
+            defer {
+                isEnrichingLibrary = false
+                libraryEnrichmentProgress = nil
+                libraryEnrichmentFraction = 0
+                libraryEnrichmentTask = nil
+            }
+
+            let client = GameMetadataClient()
+            var completed = 0
+            var enrichedCount = 0
+            let total = targets.count
+
+            // Polite bounded concurrency (3 at a time) so covers pop in smoothly without hitting store rate limits.
+            let chunkSize = 3
+            var cursor = 0
+            while cursor < targets.count {
+                if Task.isCancelled { break }
+                let end = min(cursor + chunkSize, targets.count)
+                let batch = Array(targets[cursor..<end])
+                cursor = end
+
+                await withTaskGroup(of: (UUID, GameMetadataEnrichment?).self) { group in
+                    for item in batch {
+                        group.addTask {
+                            let result = try? await client.enrich(
+                                game: item,
+                                country: country,
+                                rawgAPIKey: rawgKey.isEmpty ? nil : rawgKey,
+                                igdbClientID: igdbID.isEmpty ? nil : igdbID,
+                                igdbClientSecret: igdbSecret.isEmpty ? nil : igdbSecret
+                            )
+                            return (item.id, result)
+                        }
+                    }
+
+                    for await (gameID, enriched) in group {
+                        if Task.isCancelled { break }
+                        completed += 1
+                        libraryEnrichmentFraction = Double(completed) / Double(total)
+
+                        if let enriched, let idx = games.firstIndex(where: { $0.id == gameID }) {
+                            var updated = games[idx]
+                            libraryEnrichmentProgress = "\(completed) / \(total) · \(updated.title)"
+                            updated.about = enriched.about
+                            if updated.summary.isEmpty, let summary = enriched.about.summary {
+                                updated.summary = summary
+                            }
+                            if updated.steam == nil, let appID = enriched.discoveredSteamAppID {
+                                updated.steam = SteamMetadata(
+                                    appID: appID,
+                                    genres: enriched.about.genres,
+                                    releaseYear: enriched.about.releaseYear
+                                )
+                            }
+                            var personalChanged = false
+                            for platform in enriched.availablePlatforms where updated.platformAccess(for: platform) == nil {
+                                updated.personal.platformCopies[platform] = PlatformCopy(state: .available, source: .manual)
+                                personalChanged = true
+                            }
+                            games[idx] = updated
+                            try? database?.upsertGame(updated, markPersonalDirty: personalChanged)
+                            if personalChanged {
+                                cloudCoordinator?.schedulePushForDirtyRecords()
+                            }
+                            if updated.coverResource == nil {
+                                await downloadEnrichedCover(
+                                    gameID: gameID,
+                                    steamAppID: enriched.discoveredSteamAppID,
+                                    coverURLString: enriched.coverImageURL,
+                                    coversDir: coversDir
+                                )
+                            }
+                            enrichedCount += 1
+                        } else {
+                            libraryEnrichmentProgress = "\(completed) / \(total)"
+                        }
+                    }
+                }
+            }
+
+            if !Task.isCancelled && enrichedCount > 0 {
+                pushToast(title: "Updated covers & details", detail: "\(enrichedCount) of \(total) games enriched")
+            }
+        }
+    }
+
+    func cancelLibraryEnrichment() {
+        libraryEnrichmentTask?.cancel()
+        libraryEnrichmentTask = nil
+        isEnrichingLibrary = false
+        libraryEnrichmentProgress = nil
+        libraryEnrichmentFraction = 0
+    }
+
+    private func downloadEnrichedCover(
+        gameID: UUID,
+        steamAppID: Int?,
+        coverURLString: String?,
+        coversDir: URL
+    ) async {
+        // Prefer crisp 2:3 vertical Steam cover art when a Steam AppID was matched.
+        if let steamAppID {
+            let safeName = "steam_\(steamAppID).jpg"
+            let dest = coversDir.appendingPathComponent(safeName)
+            let steamClient = SteamClient()
+            if await steamClient.downloadCover(appID: steamAppID, to: dest),
+               let refreshIdx = games.firstIndex(where: { $0.id == gameID }) {
+                games[refreshIdx].coverResource = "local:\(safeName)"
+                try? database?.upsertGame(games[refreshIdx], markPersonalDirty: false)
+                return
+            }
+        }
+
+        if let coverURLString, let url = URL(string: coverURLString),
+           let (data, resp) = try? await URLSession.shared.data(from: url),
+           let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty {
+            let safeName = "meta_\(gameID.uuidString.lowercased()).jpg"
+            let dest = coversDir.appendingPathComponent(safeName)
+            if (try? data.write(to: dest, options: .atomic)) != nil,
+               let refreshIdx = games.firstIndex(where: { $0.id == gameID }) {
+                games[refreshIdx].coverResource = "local:\(safeName)"
+                try? database?.upsertGame(games[refreshIdx], markPersonalDirty: false)
             }
         }
     }
@@ -598,8 +881,8 @@ final class AppStore {
                     playtimeMinutes: existing?.playtimeMinutes
                 )
                 if state == .owned {
-                    let deviceID = platform.defaultDeviceID
-                    if definitions.device(for: deviceID) != nil && !game.personal.installedDeviceIDs.contains(deviceID) {
+                    if let deviceID = definitions.defaultDeviceID(for: platform),
+                       !game.personal.installedDeviceIDs.contains(deviceID) {
                         game.personal.installedDeviceIDs.append(deviceID)
                     }
                     if game.isWishlisted {
@@ -629,6 +912,7 @@ final class AppStore {
         plan: ImportPlan,
         decisions: [UUID: ImportDecision]
     ) -> MultiSourceImportSummary {
+        let existingIDs = Set(games.map(\.id))
         var updated = games
         let summary = MultiSourceImportEngine.apply(
             plan: plan,
@@ -643,6 +927,11 @@ final class AppStore {
             }
         }
         cloudCoordinator?.schedulePushForDirtyRecords()
+
+        let newlyAddedIDs = Set(updated.map(\.id)).subtracting(existingIDs)
+        if !newlyAddedIDs.isEmpty {
+            enrichMissingLibraryMetadata(onlyGameIDs: newlyAddedIDs, silentStart: true)
+        }
         return summary
     }
 
@@ -792,8 +1081,121 @@ final class AppStore {
         )
     }
 
+    func suggestMatches(for title: String) async -> [GameSearchSuggestion] {
+        let country = storeCountry
+        let rawgKey = readSecret(.rawgAPIKey)
+        let igdbID = readSecret(.igdbClientID)
+        let igdbSecret = readSecret(.igdbClientSecret)
+        let client = GameMetadataClient()
+        return await client.suggestMatches(
+            for: title,
+            country: country,
+            rawgAPIKey: rawgKey.isEmpty ? nil : rawgKey,
+            igdbClientID: igdbID.isEmpty ? nil : igdbID,
+            igdbClientSecret: igdbSecret.isEmpty ? nil : igdbSecret,
+            limit: 8
+        )
+    }
+
+    func applyMatchedSuggestion(_ suggestion: GameSearchSuggestion, to gameID: UUID, replaceCover: Bool = true) {
+        guard !enrichingGameIDs.contains(gameID) else { return }
+        enrichingGameIDs.insert(gameID)
+        let country = storeCountry
+        let rawgKey = readSecret(.rawgAPIKey)
+        let igdbID = readSecret(.igdbClientID)
+        let igdbSecret = readSecret(.igdbClientSecret)
+        let coversDir = AppStoragePaths.coversDirectory
+
+        Task {
+            defer { enrichingGameIDs.remove(gameID) }
+            let client = GameMetadataClient()
+            let enriched = try? await client.enrich(
+                from: suggestion,
+                country: country,
+                rawgAPIKey: rawgKey.isEmpty ? nil : rawgKey,
+                igdbClientID: igdbID.isEmpty ? nil : igdbID,
+                igdbClientSecret: igdbSecret.isEmpty ? nil : igdbSecret
+            )
+
+            guard let idx = games.firstIndex(where: { $0.id == gameID }) else { return }
+            var updated = games[idx]
+            let fallbackAbout = GameAboutMetadata(
+                summary: suggestion.summary,
+                genres: suggestion.genres,
+                releaseYear: suggestion.releaseYear,
+                criticSummary: suggestion.metacriticScore.map {
+                    CriticReviewSummary(sourceName: "Metacritic", score: $0)
+                },
+                storeURL: suggestion.steamAppID.map { "https://store.steampowered.com/app/\($0)/" },
+                sourceLabel: suggestion.sourceName,
+                fetchedAt: Date()
+            )
+            let resolvedAbout = enriched?.about ?? fallbackAbout
+            updated.about = resolvedAbout
+            if let summary = resolvedAbout.summary, !summary.isEmpty {
+                updated.summary = summary
+            }
+            if updated.steam == nil, let appID = enriched?.discoveredSteamAppID ?? suggestion.steamAppID {
+                updated.steam = SteamMetadata(
+                    appID: appID,
+                    genres: resolvedAbout.genres,
+                    releaseYear: resolvedAbout.releaseYear
+                )
+            }
+            var personalChanged = false
+            for platform in (enriched?.availablePlatforms ?? suggestion.availablePlatforms)
+                where updated.platformAccess(for: platform) == nil {
+                updated.personal.platformCopies[platform] = PlatformCopy(state: .available, source: .manual)
+                personalChanged = true
+            }
+            games[idx] = updated
+            try? database?.upsertGame(updated, markPersonalDirty: personalChanged)
+            if personalChanged {
+                cloudCoordinator?.schedulePushForDirtyRecords()
+            }
+
+            if replaceCover || updated.coverResource == nil {
+                CoverImageCache.shared.clear()
+                await downloadEnrichedCover(
+                    gameID: gameID,
+                    steamAppID: enriched?.discoveredSteamAppID ?? suggestion.steamAppID,
+                    coverURLString: enriched?.coverImageURL ?? suggestion.coverURL,
+                    coversDir: coversDir
+                )
+            }
+
+            pushToast(title: "Matched info", detail: suggestion.title)
+        }
+    }
+
     func duplicateMatch(for title: String, steamAppID: Int? = nil) -> LibraryDuplicateMatch? {
         LibraryDuplicateMatcher.match(title: title, steamAppID: steamAppID, in: games)
+    }
+
+    func deleteGame(id gameID: UUID) {
+        guard let idx = games.firstIndex(where: { $0.id == gameID }) else { return }
+        let removed = games.remove(at: idx)
+        if let appID = removed.steam?.appID ?? removed.personal.platformCopies[.steam]?.externalID.flatMap(Int.init) {
+            definitions.deletedSteamAppIDs.insert(appID)
+            persistDefinitions()
+        }
+        try? database?.deleteGame(id: gameID)
+        selectedGameIDs.remove(gameID)
+        if openedGameID == gameID {
+            openedGameID = nil
+        }
+        if activeSession?.gameID == gameID {
+            activeSession = nil
+        }
+        playNowRequest.excludedGameIDs.remove(gameID)
+        pushToast(title: "Deleted game", detail: removed.title)
+    }
+
+    func clearDeletedSteamGamesList() {
+        guard !definitions.deletedSteamAppIDs.isEmpty else { return }
+        definitions.deletedSteamAppIDs.removeAll()
+        persistDefinitions()
+        pushToast(title: "Cleared skipped Steam games")
     }
 
     func addGameFromSuggestion(
@@ -871,6 +1273,9 @@ final class AppStore {
         )
 
         games.append(newGame)
+        if let appID = suggestion?.steamAppID, definitions.deletedSteamAppIDs.remove(appID) != nil {
+            persistDefinitions()
+        }
         persistGame(newGame)
         pushToast(title: "Added game", detail: newGame.title)
 
@@ -999,8 +1404,8 @@ final class AppStore {
 
     func presentImportPanel() {
         let panel = NSOpenPanel()
-        panel.title = "Import GameSync Library"
-        panel.message = "Select an existing GameSync.library or Steam.library folder. Source files will not be changed."
+        panel.title = "Import Library"
+        panel.message = "Select an existing legacy library folder. Source files will not be changed."
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
@@ -1048,7 +1453,7 @@ final class AppStore {
     func presentExportJSONPanel() {
         let panel = NSSavePanel()
         panel.title = "Export Library as JSON"
-        panel.nameFieldStringValue = "GameSync-Library.json"
+        panel.nameFieldStringValue = "Picked-Library.json"
         panel.allowedContentTypes = [.json]
 
         if panel.runModal() == .OK, let url = panel.url {
@@ -1065,7 +1470,7 @@ final class AppStore {
     func presentExportMarkdownPanel() {
         let panel = NSSavePanel()
         panel.title = "Export Library as Markdown"
-        panel.nameFieldStringValue = "GameSync-Library.md"
+        panel.nameFieldStringValue = "Picked-Library.md"
         panel.allowedContentTypes = [.plainText]
 
         if panel.runModal() == .OK, let url = panel.url {
@@ -1385,10 +1790,15 @@ final class AppStore {
                 try Task.checkCancellation()
 
                 // Stage 1: merge owned games (preserves all personal fields; never infers status).
+                let readdDeleted = readdDeletedSteamGamesOnSync
+                let deletedIDs = definitions.deletedSteamAppIDs
                 let ownedMerge = SteamLibraryMerger.mergeOwnedGames(
                     owned,
                     into: games,
-                    defaultStatusID: definitions.defaultStatusID
+                    defaultStatusID: definitions.defaultStatusID,
+                    definitions: definitions,
+                    deletedSteamAppIDs: deletedIDs,
+                    readdDeletedGames: readdDeleted
                 )
                 games = ownedMerge.games
                 try database?.upsertGames(games, markPersonalDirty: false)
@@ -1396,9 +1806,23 @@ final class AppStore {
                 // Stage 1b: wishlist (best effort; private wishlists do not fail owned sync).
                 lastSteamSyncMessage = "Checking Steam wishlist…"
                 if let wishlistItems = try? await client.fetchWishlist(steamID64: resolvedID), !wishlistItems.isEmpty {
-                    let wishMerge = SteamLibraryMerger.mergeWishlist(wishlistItems, into: games)
+                    let wishMerge = SteamLibraryMerger.mergeWishlist(
+                        wishlistItems,
+                        into: games,
+                        deletedSteamAppIDs: deletedIDs,
+                        readdDeletedGames: readdDeleted
+                    )
                     games = wishMerge.games
                     try database?.upsertGames(games, markPersonalDirty: false)
+                }
+
+                if readdDeleted && !definitions.deletedSteamAppIDs.isEmpty {
+                    let liveAppIDs = Set(games.compactMap { $0.steam?.appID })
+                    let remaining = definitions.deletedSteamAppIDs.subtracting(liveAppIDs)
+                    if remaining != definitions.deletedSteamAppIDs {
+                        definitions.deletedSteamAppIDs = remaining
+                        persistDefinitions()
+                    }
                 }
 
                 // Stage 2: bounded store details & cover fetch for games missing metadata/covers.
@@ -1668,6 +2092,7 @@ final class AppStore {
         self.aiLocalEndpoint = snapshot.preferences.aiLocalEndpoint
         self.iCloudSyncEnabled = snapshot.preferences.iCloudSyncEnabled
         self.syncAPIKeysViaICloud = snapshot.preferences.syncAPIKeysViaICloud
+        self.readdDeletedSteamGamesOnSync = snapshot.preferences.readdDeletedSteamGamesOnSync
     }
 
     @discardableResult
@@ -1795,7 +2220,8 @@ final class AppStore {
             aiModel: aiModel,
             aiLocalEndpoint: aiLocalEndpoint,
             iCloudSyncEnabled: iCloudSyncEnabled,
-            syncAPIKeysViaICloud: syncAPIKeysViaICloud
+            syncAPIKeysViaICloud: syncAPIKeysViaICloud,
+            readdDeletedSteamGamesOnSync: readdDeletedSteamGamesOnSync
         )
         do {
             try database?.savePreferences(prefs)

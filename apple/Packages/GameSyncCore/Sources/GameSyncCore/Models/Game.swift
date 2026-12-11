@@ -57,6 +57,22 @@ public enum StorePlatform: String, CaseIterable, Identifiable, Hashable, Codable
         case .ps5: "ps5"
         }
     }
+
+    /// Maps a configured physical device to the storefront platform it naturally runs.
+    public static func matched(deviceID: String, deviceName: String = "") -> StorePlatform? {
+        let id = deviceID.lowercased()
+        let name = deviceName.lowercased()
+        if id == "steam-deck" || id.contains("steam-deck") || id.contains("steamdeck") || name.contains("steam deck") {
+            return .steam
+        }
+        if id == "switch-2" || id == "switch" || id.contains("switch") || name.contains("switch") {
+            return .nintendoSwitch
+        }
+        if id == "ps5" || id.contains("ps5") || id.contains("playstation") || name.contains("ps5") || name.contains("playstation") {
+            return .ps5
+        }
+        return nil
+    }
 }
 
 /// Three-state ladder per platform (`nil` = not available, `.available` = exists there, `.owned` = owned copy).
@@ -919,6 +935,26 @@ public struct Game: Identifiable, Hashable, Codable, Sendable {
         return set
     }
 
+    /// True when the game is explicitly assigned to the device OR owned on the storefront
+    /// platform that naturally runs on it (e.g. owned Steam games on Steam Deck).
+    public func matchesDevice(id: String, name: String = "") -> Bool {
+        if associatedDeviceIDs.contains(id) {
+            return true
+        }
+        if let platform = StorePlatform.matched(deviceID: id, deviceName: name),
+           platformAccess(for: platform) == .owned {
+            return true
+        }
+        let lowerID = id.lowercased()
+        let lowerName = name.lowercased()
+        if (lowerID == "mac" || lowerName == "mac"),
+           platformAccess(for: .steam) == .owned,
+           (steam?.platformPlaytime.mac ?? 0) > 0 {
+            return true
+        }
+        return false
+    }
+
     /// Effective platform state (`.owned`, `.available`, or `nil`).
     /// Falls back to Steam metadata for legacy records that predate `platformCopies`.
     public func platformAccess(for platform: StorePlatform) -> PlatformAccessState? {
@@ -1001,19 +1037,23 @@ public struct LibraryDefinitions: Hashable, Codable, Sendable {
     public var statuses: [StatusDefinition]
     public var collections: [GameCollection]
     public var devices: [GamingDevice]
+    /// Steam App IDs explicitly deleted by the user so Steam sync skips them unless re-adding is enabled.
+    public var deletedSteamAppIDs: Set<Int>
 
     public init(
         name: String = "My Library",
         defaultStatusID: String = "backlog",
         statuses: [StatusDefinition] = StatusDefinition.defaults,
         collections: [GameCollection] = [],
-        devices: [GamingDevice] = GamingDevice.defaults
+        devices: [GamingDevice] = GamingDevice.defaults,
+        deletedSteamAppIDs: Set<Int> = []
     ) {
         self.name = name
         self.defaultStatusID = defaultStatusID
         self.statuses = statuses
         self.collections = collections
         self.devices = devices
+        self.deletedSteamAppIDs = deletedSteamAppIDs
     }
 
     public init(from decoder: Decoder) throws {
@@ -1023,6 +1063,7 @@ public struct LibraryDefinitions: Hashable, Codable, Sendable {
         statuses = try c.decodeIfPresent([StatusDefinition].self, forKey: .statuses) ?? StatusDefinition.defaults
         collections = try c.decodeIfPresent([GameCollection].self, forKey: .collections) ?? []
         devices = try c.decodeIfPresent([GamingDevice].self, forKey: .devices) ?? GamingDevice.defaults
+        deletedSteamAppIDs = try c.decodeIfPresent(Set<Int>.self, forKey: .deletedSteamAppIDs) ?? []
     }
 
     public func status(for id: String) -> StatusDefinition? {
@@ -1035,5 +1076,16 @@ public struct LibraryDefinitions: Hashable, Codable, Sendable {
 
     public func device(for id: String) -> GamingDevice? {
         devices.first { $0.id == id }
+    }
+
+    /// Resolves the configured device ID for a storefront platform (preferring the canonical ID,
+    /// then falling back to any matching device like "Steam Deck OLED" or "Switch").
+    public func defaultDeviceID(for platform: StorePlatform) -> String? {
+        if device(for: platform.defaultDeviceID) != nil {
+            return platform.defaultDeviceID
+        }
+        return devices.first {
+            StorePlatform.matched(deviceID: $0.id, deviceName: $0.name) == platform
+        }?.id
     }
 }

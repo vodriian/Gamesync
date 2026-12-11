@@ -9,41 +9,43 @@ struct IOSCoverArtwork: View {
     var showsFallbackTitle: Bool = true
 
     var body: some View {
-        ZStack {
-            if let uiImage = IOSCoverCache.shared.image(for: coverResource, maxPixelSize: maxPixelSize) {
-                Image(uiImage: uiImage)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                ZStack {
-                    Color(.secondarySystemGroupedBackground)
-                    LinearGradient(
-                        colors: [Color.secondary.opacity(0.22), Color.secondary.opacity(0.08)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    VStack(spacing: 6) {
-                        Image(systemName: "gamecontroller")
-                            .font(.title2.weight(.light))
-                            .foregroundStyle(.secondary)
-                        if showsFallbackTitle {
-                            Text(title)
-                                .font(.caption.weight(.medium))
+        // Color.clear strictly owns the 2:3 layout frame so 1:1 PS5 or 16:9 RAWG covers never overflow grid cells.
+        Color(.secondarySystemGroupedBackground)
+            .aspectRatio(2.0 / 3.0, contentMode: .fit)
+            .overlay {
+                if let uiImage = IOSCoverCache.shared.image(for: coverResource, maxPixelSize: maxPixelSize) {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ZStack {
+                        LinearGradient(
+                            colors: [Color.secondary.opacity(0.22), Color.secondary.opacity(0.08)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        VStack(spacing: 6) {
+                            Image(systemName: "gamecontroller")
+                                .font(.title2.weight(.light))
                                 .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                                .lineLimit(3)
-                                .padding(.horizontal, 10)
+                            if showsFallbackTitle {
+                                Text(title)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .lineLimit(3)
+                                    .padding(.horizontal, 10)
+                            }
                         }
                     }
                 }
             }
-        }
-        .aspectRatio(2.0 / 3.0, contentMode: .fit)
-        .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
-        }
+            .clipped()
+            .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+            }
     }
 }
 

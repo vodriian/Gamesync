@@ -384,8 +384,8 @@ public enum MultiSourceImportEngine {
                     playtimeMinutes: maxOptional(existingCopy?.playtimeMinutes, candidate.playtimeMinutes)
                 )
                 if mergedState == .owned {
-                    let deviceID = candidate.platform.defaultDeviceID
-                    if definitions.device(for: deviceID) != nil && !game.personal.installedDeviceIDs.contains(deviceID) {
+                    if let deviceID = definitions.defaultDeviceID(for: candidate.platform),
+                       !game.personal.installedDeviceIDs.contains(deviceID) {
                         game.personal.installedDeviceIDs.append(deviceID)
                     }
                     // If the game was only wishlisted before, owning a copy promotes it out of Wishlist.
@@ -397,8 +397,8 @@ public enum MultiSourceImportEngine {
                 mergedCount += 1
 
             case .addAsNew:
-                let deviceID = candidate.platform.defaultDeviceID
-                let installed = (candidate.state == .owned && definitions.device(for: deviceID) != nil) ? [deviceID] : []
+                let resolvedDeviceID = definitions.defaultDeviceID(for: candidate.platform)
+                let installed = (candidate.state == .owned && resolvedDeviceID != nil) ? [resolvedDeviceID!] : []
                 let copy = PlatformCopy(
                     state: candidate.state,
                     format: candidate.format,

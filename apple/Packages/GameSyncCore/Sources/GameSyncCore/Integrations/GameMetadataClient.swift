@@ -130,6 +130,57 @@ public struct GameMetadataClient: Sendable {
         self.session = session
     }
 
+    /// Generates progressive search queries for a title:
+    /// 1. Original title ("Diablo III: Eternal Collection")
+    /// 2. Edition-stripped title ("Diablo III")
+    /// 3. Base title before ":" or " - " when meaningful ("Diablo III")
+    public static func fallbackQueries(for rawTitle: String) -> [String] {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        var queries: [String] = [trimmed]
+        var seen: Set<String> = [trimmed.lowercased()]
+
+        func appendIfNew(_ candidate: String) {
+            let cleaned = candidate
+                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ":-–—|")))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard cleaned.count >= 3 else { return }
+            let key = cleaned.lowercased()
+            if !seen.contains(key) {
+                seen.insert(key)
+                queries.append(cleaned)
+            }
+        }
+
+        // Strip common edition / bundle / console suffixes.
+        let editionSuffixes = [
+            "eternal collection", "definitive edition", "complete edition", "anniversary edition",
+            "game of the year edition", "goty edition", "goty", "deluxe edition", "ultimate edition",
+            "collector's edition", "collectors edition", "special edition", "gold edition",
+            "royal edition", "director's cut", "directors cut", "remastered", "hd remaster",
+            "switch edition", "nintendo switch edition", "ps5 edition", "ps4 edition", "bundle"
+        ]
+        var stripped = trimmed
+        for suffix in editionSuffixes {
+            let pattern = #"(?i)(?:\s*[:\-–—]\s*|\s+)"# + NSRegularExpression.escapedPattern(for: suffix) + #"\s*$"#
+            if let range = stripped.range(of: pattern, options: .regularExpression) {
+                stripped.removeSubrange(range)
+                appendIfNew(stripped)
+            }
+        }
+
+        // Strip trailing subtitle after ":" or " - " (e.g. "Diablo III: Eternal Collection" -> "Diablo III").
+        for sep in [":", " - ", " – ", " — "] {
+            if let idx = trimmed.range(of: sep)?.lowerBound {
+                let head = String(trimmed[..<idx])
+                appendIfNew(head)
+            }
+        }
+
+        return queries
+    }
+
     public func enrich(
         game: Game,
         country: String = "US",
@@ -137,27 +188,127 @@ public struct GameMetadataClient: Sendable {
         igdbClientID: String? = nil,
         igdbClientSecret: String? = nil
     ) async throws -> GameMetadataEnrichment {
-        var about = game.effectiveAbout
+        try await enrichTitle(
+            game.title,
+            existingAbout: game.effectiveAbout,
+            existingSteamAppID: game.steam?.appID,
+            explicitRAWGID: nil,
+            country: country,
+            rawgAPIKey: rawgAPIKey,
+            igdbClientID: igdbClientID,
+            igdbClientSecret: igdbClientSecret
+        )
+    }
+
+    /// Enriches directly from a user-selected catalog suggestion (exact RAWG ID / Steam App ID / matched title).
+    public func enrich(
+        from suggestion: GameSearchSuggestion,
+        existingAbout: GameAboutMetadata = GameAboutMetadata(),
+        country: String = "US",
+        rawgAPIKey: String? = nil,
+        igdbClientID: String? = nil,
+        igdbClientSecret: String? = nil
+    ) async throws -> GameMetadataEnrichment {
+        var result = try await enrichTitle(
+            suggestion.title,
+            existingAbout: existingAbout,
+            existingSteamAppID: suggestion.steamAppID,
+            explicitRAWGID: suggestion.rawgID,
+            country: country,
+            rawgAPIKey: rawgAPIKey,
+            igdbClientID: igdbClientID,
+            igdbClientSecret: igdbClientSecret
+        )
+        // Ensure suggestion's known platforms & cover are preserved even if detail fetch was partial.
+        let unionPlatforms = StorePlatform.allCases.filter {
+            result.availablePlatforms.contains($0) || suggestion.availablePlatforms.contains($0)
+        }
+        let finalCover = result.coverImageURL ?? suggestion.coverURL
+        result = GameMetadataEnrichment(
+            about: result.about,
+            availablePlatforms: unionPlatforms,
+            coverImageURL: finalCover,
+            discoveredSteamAppID: result.discoveredSteamAppID ?? suggestion.steamAppID
+        )
+        return result
+    }
+
+    /// Searches for candidate catalog matches for a game, automatically falling back to edition/subtitle-stripped queries.
+    public func suggestMatches(
+        for title: String,
+        country: String = "US",
+        rawgAPIKey: String? = nil,
+        igdbClientID: String? = nil,
+        igdbClientSecret: String? = nil,
+        limit: Int = 8
+    ) async -> [GameSearchSuggestion] {
+        let queries = Self.fallbackQueries(for: title)
+        var collected: [GameSearchSuggestion] = []
+        for q in queries {
+            let hits = await searchCatalog(
+                query: q,
+                country: country,
+                rawgAPIKey: rawgAPIKey,
+                igdbClientID: igdbClientID,
+                igdbClientSecret: igdbClientSecret,
+                limit: limit
+            )
+            collected = Self.mergeSearchSuggestions(primary: collected, secondary: hits, limit: limit)
+            if collected.count >= 4 {
+                break
+            }
+        }
+        return collected
+    }
+
+    private func enrichTitle(
+        _ title: String,
+        existingAbout: GameAboutMetadata,
+        existingSteamAppID: Int?,
+        explicitRAWGID: Int?,
+        country: String,
+        rawgAPIKey: String?,
+        igdbClientID: String?,
+        igdbClientSecret: String?
+    ) async throws -> GameMetadataEnrichment {
+        var about = existingAbout
         var platforms: Set<StorePlatform> = []
         var coverURL: String?
-        var discoveredAppID = game.steam?.appID
+        var discoveredAppID = existingSteamAppID
         var sources: [String] = []
+        let queries = Self.fallbackQueries(for: title)
 
         // 1. Optional IGDB v4 (unlocks Switch/PS5 exclusives, YouTube trailers, and platform availability).
         if let clientID = igdbClientID?.trimmingCharacters(in: .whitespacesAndNewlines),
            let clientSecret = igdbClientSecret?.trimmingCharacters(in: .whitespacesAndNewlines),
            !clientID.isEmpty, !clientSecret.isEmpty {
-            if let igdb = try? await fetchFromIGDB(title: game.title, clientID: clientID, clientSecret: clientSecret) {
-                about = mergeAbout(primary: igdb.about, fallback: about)
-                platforms.formUnion(igdb.availablePlatforms)
-                coverURL = coverURL ?? igdb.coverImageURL
-                sources.append("IGDB")
+            for candidateQuery in queries {
+                if let igdb = try? await fetchFromIGDB(title: candidateQuery, clientID: clientID, clientSecret: clientSecret) {
+                    about = mergeAbout(primary: igdb.about, fallback: about)
+                    platforms.formUnion(igdb.availablePlatforms)
+                    coverURL = coverURL ?? igdb.coverImageURL
+                    sources.append("IGDB")
+                    break
+                }
             }
         }
 
         // 1b. Optional RAWG API (single free key — Switch/PS5/PC metadata, screenshots, Metacritic URL).
         if let rawgKey = rawgAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines), !rawgKey.isEmpty {
-            if let rawg = try? await fetchFromRAWG(title: game.title, apiKey: rawgKey) {
+            let rawgResult: GameMetadataEnrichment?
+            if let explicitRAWGID {
+                rawgResult = try? await fetchFromRAWG(rawgID: explicitRAWGID, apiKey: rawgKey)
+            } else {
+                var found: GameMetadataEnrichment?
+                for candidateQuery in queries {
+                    if let hit = try? await fetchFromRAWG(title: candidateQuery, apiKey: rawgKey) {
+                        found = hit
+                        break
+                    }
+                }
+                rawgResult = found
+            }
+            if let rawg = rawgResult {
                 about = mergeAbout(primary: about, fallback: rawg.about)
                 platforms.formUnion(rawg.availablePlatforms)
                 coverURL = coverURL ?? rawg.coverImageURL
@@ -171,8 +322,15 @@ public struct GameMetadataClient: Sendable {
         if let existing = discoveredAppID {
             appID = existing
         } else {
-            appID = try? await searchSteamAppID(title: game.title, country: country)
-            discoveredAppID = appID
+            var foundAppID: Int?
+            for candidateQuery in queries {
+                if let hit = try? await searchSteamAppID(title: candidateQuery, country: country) {
+                    foundAppID = hit
+                    break
+                }
+            }
+            appID = foundAppID
+            discoveredAppID = foundAppID
         }
 
         if let appID, let details = try? await steamClient.fetchStoreDetails(appID: appID, country: country) {
@@ -191,14 +349,20 @@ public struct GameMetadataClient: Sendable {
             )
             about = mergeAbout(primary: about, fallback: steamAbout)
             platforms.insert(.steam)
+            if coverURL == nil {
+                coverURL = "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/\(appID)/library_600x900_2x.jpg"
+            }
             sources.append("Steam")
         }
 
         // 3. Best-effort OpenCritic lookup (enriches Top Critics Average + Critics Recommend %).
-        if let oc = try? await fetchOpenCriticSummary(title: game.title) {
-            about.criticSummary = oc
-            if !sources.contains("OpenCritic") {
-                sources.append("OpenCritic")
+        for candidateQuery in queries {
+            if let oc = try? await fetchOpenCriticSummary(title: candidateQuery) {
+                about.criticSummary = oc
+                if !sources.contains("OpenCritic") {
+                    sources.append("OpenCritic")
+                }
+                break
             }
         }
 
@@ -399,7 +563,10 @@ public struct GameMetadataClient: Sendable {
               let rawgID = best.rawgID else {
             return nil
         }
+        return try await fetchFromRAWG(rawgID: rawgID, apiKey: apiKey)
+    }
 
+    public func fetchFromRAWG(rawgID: Int, apiKey: String) async throws -> GameMetadataEnrichment? {
         var detailURL = URLComponents(string: "https://api.rawg.io/api/games/\(rawgID)")!
         detailURL.queryItems = [URLQueryItem(name: "key", value: apiKey)]
         var screensURL = URLComponents(string: "https://api.rawg.io/api/games/\(rawgID)/screenshots")!

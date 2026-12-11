@@ -261,8 +261,8 @@ public enum SmartRule: Hashable, Sendable {
 
     public func matches(_ game: Game) -> Bool {
         switch self {
-        case .device(let id, _):
-            game.associatedDeviceIDs.contains(id)
+        case .device(let id, let name):
+            game.matchesDevice(id: id, name: name)
         case .bestOn(let target):
             game.effectiveBestOn == target
         case .rating(let band):

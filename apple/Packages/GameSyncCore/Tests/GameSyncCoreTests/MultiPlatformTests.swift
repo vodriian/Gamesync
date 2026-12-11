@@ -374,6 +374,10 @@ struct MultiPlatformTests {
         #expect(LibraryDuplicateMatcher.match(title: "Hades (Switch)", in: existing)?.kind == .exact)
         #expect(LibraryDuplicateMatcher.match(title: "Hades: Definitive Edition", in: existing)?.kind == .similar)
         #expect(LibraryDuplicateMatcher.match(title: "Hades II", in: existing) == nil)
+
+        let fallbacks = GameMetadataClient.fallbackQueries(for: "Diablo III: Eternal Collection")
+        #expect(fallbacks.first == "Diablo III: Eternal Collection")
+        #expect(fallbacks.contains("Diablo III"))
     }
 
     @Test("Home summary surfaces multi-device Playing games under every selected device")

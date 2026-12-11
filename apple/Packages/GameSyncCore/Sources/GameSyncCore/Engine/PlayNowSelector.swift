@@ -238,9 +238,12 @@ public enum PlayNowSelector {
                 rejections[.scope, default: 0] += 1
                 continue
             }
-            if let deviceID = request.deviceID, !game.associatedDeviceIDs.contains(deviceID) {
-                rejections[.device, default: 0] += 1
-                continue
+            if let deviceID = request.deviceID {
+                let deviceName = definitions.device(for: deviceID)?.name ?? ""
+                if !game.matchesDevice(id: deviceID, name: deviceName) {
+                    rejections[.device, default: 0] += 1
+                    continue
+                }
             }
 
             let (profile, source) = resolvedProfile(for: game)

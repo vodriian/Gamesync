@@ -57,8 +57,11 @@ public enum LibraryQuery {
             if let collectionID = filter.collectionID, !game.personal.collectionIDs.contains(collectionID) {
                 return false
             }
-            if let deviceID = filter.deviceID, !game.associatedDeviceIDs.contains(deviceID) {
-                return false
+            if let deviceID = filter.deviceID {
+                let deviceName = definitions.device(for: deviceID)?.name ?? ""
+                if !game.matchesDevice(id: deviceID, name: deviceName) {
+                    return false
+                }
             }
             if let platform = filter.ownedPlatform {
                 // In Wishlist scope, platform filter matches availability; in library scopes, it matches ownership.
@@ -165,12 +168,14 @@ public enum LibraryQuery {
         case .device:
             var result: [GameSection] = []
             for device in definitions.devices {
-                let matching = games.filter { $0.associatedDeviceIDs.contains(device.id) }
+                let matching = games.filter { $0.matchesDevice(id: device.id, name: device.name) }
                 if !matching.isEmpty {
                     result.append(GameSection(id: "device:\(device.id)", title: device.name, games: matching))
                 }
             }
-            let unassigned = games.filter { $0.associatedDeviceIDs.isEmpty }
+            let unassigned = games.filter { game in
+                !definitions.devices.contains { game.matchesDevice(id: $0.id, name: $0.name) }
+            }
             if !unassigned.isEmpty {
                 result.append(GameSection(id: "device:none", title: "No device assigned", games: unassigned))
             }
@@ -272,7 +277,12 @@ public enum LibraryQuery {
             .sorted { ($0.personal.rating ?? 0) > ($1.personal.rating ?? 0) }
 
         let playingByDevice: [DevicePlayingGroup] = definitions.devices.compactMap { device in
-            let matching = playing.filter { $0.associatedDeviceIDs.contains(device.id) }
+            let matching = playing.filter { game in
+                if game.associatedDeviceIDs.isEmpty {
+                    return game.matchesDevice(id: device.id, name: device.name)
+                }
+                return game.associatedDeviceIDs.contains(device.id)
+            }
             return matching.isEmpty ? nil : DevicePlayingGroup(device: device, games: matching)
         }
 

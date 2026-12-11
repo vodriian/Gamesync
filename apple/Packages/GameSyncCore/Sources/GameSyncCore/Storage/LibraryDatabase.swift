@@ -20,6 +20,7 @@ public struct DevicePreferences: Hashable, Codable, Sendable {
     public var aiLocalEndpoint: String
     public var iCloudSyncEnabled: Bool
     public var syncAPIKeysViaICloud: Bool
+    public var readdDeletedSteamGamesOnSync: Bool
 
     public init(
         sort: SortField = .title,
@@ -37,7 +38,8 @@ public struct DevicePreferences: Hashable, Codable, Sendable {
         aiModel: String = "gpt-4o-mini",
         aiLocalEndpoint: String = "http://localhost:11434",
         iCloudSyncEnabled: Bool = true,
-        syncAPIKeysViaICloud: Bool = false
+        syncAPIKeysViaICloud: Bool = false,
+        readdDeletedSteamGamesOnSync: Bool = false
     ) {
         self.sort = sort
         self.sortDescending = sortDescending
@@ -55,6 +57,7 @@ public struct DevicePreferences: Hashable, Codable, Sendable {
         self.aiLocalEndpoint = aiLocalEndpoint
         self.iCloudSyncEnabled = iCloudSyncEnabled
         self.syncAPIKeysViaICloud = syncAPIKeysViaICloud
+        self.readdDeletedSteamGamesOnSync = readdDeletedSteamGamesOnSync
     }
 
     public init(from decoder: Decoder) throws {
@@ -75,6 +78,7 @@ public struct DevicePreferences: Hashable, Codable, Sendable {
         aiLocalEndpoint = try c.decodeIfPresent(String.self, forKey: .aiLocalEndpoint) ?? "http://localhost:11434"
         iCloudSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .iCloudSyncEnabled) ?? true
         syncAPIKeysViaICloud = try c.decodeIfPresent(Bool.self, forKey: .syncAPIKeysViaICloud) ?? false
+        readdDeletedSteamGamesOnSync = try c.decodeIfPresent(Bool.self, forKey: .readdDeletedSteamGamesOnSync) ?? false
     }
 }
 
@@ -274,13 +278,21 @@ public final class LibraryDatabase {
         let games = try loadGames()
         let preferences = try loadPreferences()
         let initialized = (try metaValue(forKey: "initialized")) == "1"
+        let deletedSteamAppIDs: Set<Int> = {
+            guard let raw = try? metaValue(forKey: "deleted_steam_app_ids_json"),
+                  let ids = try? decodeJSON([Int].self, from: raw) else {
+                return []
+            }
+            return Set(ids)
+        }()
 
         let definitions = LibraryDefinitions(
             name: libraryName,
             defaultStatusID: defaultStatusID,
             statuses: statuses.isEmpty ? StatusDefinition.defaults : statuses,
             collections: collections,
-            devices: devices.isEmpty ? GamingDevice.defaults : devices
+            devices: devices.isEmpty ? GamingDevice.defaults : devices,
+            deletedSteamAppIDs: deletedSteamAppIDs
         )
 
         return LibrarySnapshot(
@@ -539,6 +551,9 @@ public final class LibraryDatabase {
             sqlite3_bind_int(devStmt, 4, Int32(index))
             try stepDone(devStmt)
         }
+
+        let deletedJSON = try encodeJSON(Array(definitions.deletedSteamAppIDs).sorted())
+        try setMetaInternal(key: "deleted_steam_app_ids_json", value: deletedJSON)
     }
 
     private func upsertGameInternal(_ game: Game, markPersonalDirty: Bool) throws {

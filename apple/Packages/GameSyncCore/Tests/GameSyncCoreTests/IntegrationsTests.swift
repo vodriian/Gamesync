@@ -79,6 +79,44 @@ struct IntegrationsTests {
         #expect(merged.games[0].playtimeMinutes == 15)
     }
 
+    @Test("Deleted Steam games stay skipped on sync unless readdDeletedGames is enabled")
+    func deletedSteamTombstones() throws {
+        let incoming = [
+            SteamOwnedGame(appID: 1145360, name: "Hades", playtimeMinutes: 300),
+            SteamOwnedGame(appID: 504230, name: "Celeste", playtimeMinutes: 120)
+        ]
+
+        let skipped = SteamLibraryMerger.mergeOwnedGames(
+            incoming,
+            into: [],
+            defaultStatusID: "backlog",
+            deletedSteamAppIDs: [1145360],
+            readdDeletedGames: false
+        )
+        #expect(skipped.games.count == 1)
+        #expect(skipped.games[0].title == "Celeste")
+        #expect(skipped.skippedDeletedCount == 1)
+
+        let wishSkipped = SteamLibraryMerger.mergeWishlist(
+            [SteamWishlistItem(appID: 1145360, priority: 1)],
+            into: [],
+            deletedSteamAppIDs: [1145360],
+            readdDeletedGames: false
+        )
+        #expect(wishSkipped.games.isEmpty)
+        #expect(wishSkipped.skippedDeletedCount == 1)
+
+        let readded = SteamLibraryMerger.mergeOwnedGames(
+            incoming,
+            into: [],
+            defaultStatusID: "backlog",
+            deletedSteamAppIDs: [1145360],
+            readdDeletedGames: true
+        )
+        #expect(readded.games.count == 2)
+        #expect(readded.skippedDeletedCount == 0)
+    }
+
     @Test("AI profile validator accepts valid profiles and rejects unknown IDs or invalid ranges")
     func aiProfileValidation() throws {
         let validID = UUID()

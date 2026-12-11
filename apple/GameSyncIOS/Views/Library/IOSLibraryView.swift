@@ -273,6 +273,12 @@ struct IOSLibraryView: View {
             Button(game.personal.hidden ? "Unhide" : "Hide") {
                 store.setHidden(!game.personal.hidden, for: game.id)
             }
+            Divider()
+            Button(role: .destructive) {
+                store.deleteGame(id: game.id)
+            } label: {
+                Label("Delete Game", systemImage: "trash")
+            }
         }
     }
 

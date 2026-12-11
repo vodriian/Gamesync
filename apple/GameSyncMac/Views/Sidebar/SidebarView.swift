@@ -5,11 +5,13 @@ struct SidebarView: View {
     @Bindable var store: AppStore
     @State private var collectionsExpanded = true
     @State private var smartExpanded = false
-    @State private var expandedSmartKinds: Set<SmartKind> = [.genre]
+    @State private var expandedSmartKinds: Set<SmartKind> = [.device, .genre]
     @State private var showingNewCollectionPopover = false
     @State private var newCollectionName = ""
     @State private var renamingCollection: GameCollection?
     @State private var renameCollectionText = ""
+    @State private var renamingTag: RenamingTag?
+    @State private var renameTagText = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -106,6 +108,18 @@ struct SidebarView: View {
                                             .foregroundStyle(.secondary)
                                     }
                                     .tag(SidebarDestination.scope(scope))
+                                    .contextMenu {
+                                        if case .tag(let tagName) = item.rule {
+                                            Button("Rename Tag…") {
+                                                renameTagText = tagName
+                                                renamingTag = RenamingTag(name: tagName)
+                                            }
+                                            Divider()
+                                            Button("Delete Tag", role: .destructive) {
+                                                store.deleteTag(tagName)
+                                            }
+                                        }
+                                    }
                                 }
                             } label: {
                                 Label(group.kind.label, systemImage: group.kind.symbolName)
@@ -147,6 +161,34 @@ struct SidebarView: View {
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(renameCollectionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(20)
+        }
+        .sheet(item: $renamingTag) { tag in
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Rename Tag")
+                    .font(.headline)
+                TextField("Tag name", text: $renameTagText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 260)
+                    .onSubmit {
+                        store.renameTag(from: tag.name, to: renameTagText)
+                        renamingTag = nil
+                    }
+                HStack {
+                    Spacer()
+                    Button("Cancel") {
+                        renamingTag = nil
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    Button("Save") {
+                        store.renameTag(from: tag.name, to: renameTagText)
+                        renamingTag = nil
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(renameTagText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .padding(20)
@@ -200,11 +242,23 @@ struct SidebarView: View {
 
     private var sidebarFooter: some View {
         HStack(spacing: 10) {
-            Text("GameSync")
-                .font(.system(size: 13, weight: .medium))
+            Text("Picked")
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.secondary)
 
-            if !store.conflicts.isEmpty {
+            if store.isEnrichingLibrary {
+                HStack(spacing: 5) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text(store.libraryEnrichmentProgress ?? "Fetching…")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+            } else if !store.conflicts.isEmpty {
                 Button {
                     store.showConflictReview = true
                 } label: {
@@ -220,11 +274,6 @@ struct SidebarView: View {
             }
 
             Spacer()
-
-            SyncSpinButton(isSyncing: store.isSyncingSteam, reduceMotion: store.reduceMotionOverride) {
-                store.triggerSteamSync()
-            }
-            .help(store.isSyncingSteam ? (store.lastSteamSyncMessage ?? "Syncing Steam…") : "Sync Steam (⌘R)")
 
             SettingsLink {
                 Image(systemName: "gearshape")
@@ -270,33 +319,7 @@ struct SidebarView: View {
     }
 }
 
-private struct SyncSpinButton: View {
-    let isSyncing: Bool
-    let reduceMotion: Bool
-    let action: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    @State private var angle: Double = 0
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "arrow.trianglehead.2.clockwise")
-                .font(.system(size: 13.5))
-                .foregroundStyle(isSyncing ? Color.accentColor : .secondary)
-                .rotationEffect(.degrees(angle))
-        }
-        .buttonStyle(.plain)
-        .disabled(isSyncing)
-        .onChange(of: isSyncing) { _, running in
-            if running && !(reduceMotion || systemReduceMotion) {
-                withAnimation(.linear(duration: 1.0).repeatForever(autoreverses: false)) {
-                    angle = 360
-                }
-            } else {
-                withAnimation(.easeOut(duration: 0.2)) {
-                    angle = 0
-                }
-            }
-        }
-    }
+private struct RenamingTag: Identifiable {
+    let name: String
+    var id: String { name }
 }

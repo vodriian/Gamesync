@@ -324,17 +324,29 @@ public enum SteamLibraryMerger {
         public let games: [Game]
         public let addedCount: Int
         public let updatedCount: Int
+        public let skippedDeletedCount: Int
+
+        public init(games: [Game], addedCount: Int, updatedCount: Int, skippedDeletedCount: Int = 0) {
+            self.games = games
+            self.addedCount = addedCount
+            self.updatedCount = updatedCount
+            self.skippedDeletedCount = skippedDeletedCount
+        }
     }
 
     public static func mergeOwnedGames(
         _ owned: [SteamOwnedGame],
         into existing: [Game],
         defaultStatusID: String,
+        definitions: LibraryDefinitions = LibraryDefinitions(),
+        deletedSteamAppIDs: Set<Int> = [],
+        readdDeletedGames: Bool = false,
         now: Date = Date()
     ) -> MergeResult {
         var result = existing
         var indexByAppID: [Int: Int] = [:]
         var indexByTitleKey: [String: Int] = [:]
+        let steamDeviceID = definitions.defaultDeviceID(for: .steam)
         for (idx, game) in result.enumerated() {
             if let appID = game.steam?.appID {
                 indexByAppID[appID] = idx
@@ -347,6 +359,7 @@ public enum SteamLibraryMerger {
 
         var added = 0
         var updated = 0
+        var skippedDeleted = 0
 
         for item in owned {
             let daysAgo: Int? = item.lastPlayedUnix.map { ts in
@@ -364,6 +377,7 @@ public enum SteamLibraryMerger {
 
             if let idx = matchedIndex {
                 var game = result[idx]
+                let wasOwnedOnSteam = game.platformAccess(for: .steam) == .owned
                 var steam = game.steam ?? SteamMetadata(appID: item.appID)
                 steam.playtimeMinutes = item.playtimeMinutes
                 steam.platformPlaytime = item.platformPlaytime
@@ -373,6 +387,11 @@ public enum SteamLibraryMerger {
                 game.steam = steam
                 // Record Steam ownership while preserving Switch/PS5 copies and personal edits.
                 game.personal.platformCopies[.steam] = steamCopy
+                if !wasOwnedOnSteam,
+                   let steamDeviceID,
+                   !game.personal.installedDeviceIDs.contains(steamDeviceID) {
+                    game.personal.installedDeviceIDs.append(steamDeviceID)
+                }
                 if game.title.isEmpty {
                     game.title = item.name
                 }
@@ -380,6 +399,11 @@ public enum SteamLibraryMerger {
                 result[idx] = game
                 updated += 1
             } else {
+                if !readdDeletedGames && deletedSteamAppIDs.contains(item.appID) {
+                    skippedDeleted += 1
+                    continue
+                }
+                let installedDevices = steamDeviceID.map { [$0] } ?? []
                 // Never infer personal status from playtime — always use defaultStatusID.
                 let newGame = Game(
                     title: item.name,
@@ -388,6 +412,7 @@ public enum SteamLibraryMerger {
                     personal: PersonalData(
                         statusID: defaultStatusID,
                         boardOrder: result.count,
+                        installedDeviceIDs: installedDevices,
                         platformCopies: [.steam: steamCopy]
                     ),
                     steam: SteamMetadata(
@@ -407,12 +432,14 @@ public enum SteamLibraryMerger {
             }
         }
 
-        return MergeResult(games: result, addedCount: added, updatedCount: updated)
+        return MergeResult(games: result, addedCount: added, updatedCount: updated, skippedDeletedCount: skippedDeleted)
     }
 
     public static func mergeWishlist(
         _ wishlistItems: [SteamWishlistItem],
-        into existing: [Game]
+        into existing: [Game],
+        deletedSteamAppIDs: Set<Int> = [],
+        readdDeletedGames: Bool = false
     ) -> MergeResult {
         var result = existing
         var indexByAppID: [Int: Int] = [:]
@@ -424,6 +451,7 @@ public enum SteamLibraryMerger {
 
         var added = 0
         var updated = 0
+        var skippedDeleted = 0
 
         for item in wishlistItems {
             if let idx = indexByAppID[item.appID] {
@@ -436,6 +464,10 @@ public enum SteamLibraryMerger {
                     updated += 1
                 }
             } else {
+                if !readdDeletedGames && deletedSteamAppIDs.contains(item.appID) {
+                    skippedDeleted += 1
+                    continue
+                }
                 let newGame = Game(
                     title: "Steam App \(item.appID)",
                     summary: "",
@@ -452,7 +484,7 @@ public enum SteamLibraryMerger {
             }
         }
 
-        return MergeResult(games: result, addedCount: added, updatedCount: updated)
+        return MergeResult(games: result, addedCount: added, updatedCount: updated, skippedDeletedCount: skippedDeleted)
     }
 
     public static func applyStoreDetails(_ details: SteamStoreDetails, to game: inout Game) {

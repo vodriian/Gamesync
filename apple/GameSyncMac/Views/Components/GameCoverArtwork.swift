@@ -9,41 +9,44 @@ struct GameCoverArtwork: View {
     var maxPixelSize: Int = 600
 
     var body: some View {
-        ZStack {
-            if let nsImage = CoverImageCache.shared.image(for: coverResource, maxPixelSize: maxPixelSize) {
-                Image(nsImage: nsImage)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                ZStack {
-                    LinearGradient(
-                        colors: [
-                            Color.secondary.opacity(0.22),
-                            Color.secondary.opacity(0.10)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    VStack(spacing: 8) {
-                        Image(systemName: "gamecontroller")
-                            .font(.system(size: 24, weight: .light))
-                            .foregroundStyle(.secondary)
-                        Text(title)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(3)
-                            .padding(.horizontal, 12)
+        // Color.clear strictly owns the 2:3 layout frame so 1:1 PS5 or 16:9 RAWG covers never overflow grid cells.
+        Color.clear
+            .aspectRatio(2.0 / 3.0, contentMode: .fit)
+            .overlay {
+                if let nsImage = CoverImageCache.shared.image(for: coverResource, maxPixelSize: maxPixelSize) {
+                    Image(nsImage: nsImage)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ZStack {
+                        LinearGradient(
+                            colors: [
+                                Color.secondary.opacity(0.22),
+                                Color.secondary.opacity(0.10)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        VStack(spacing: 8) {
+                            Image(systemName: "gamecontroller")
+                                .font(.system(size: 24, weight: .light))
+                                .foregroundStyle(.secondary)
+                            Text(title)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(3)
+                                .padding(.horizontal, 12)
+                        }
                     }
                 }
             }
-        }
-        .aspectRatio(2.0 / 3.0, contentMode: .fit)
-        .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
-        }
+            .clipped()
+            .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+            }
     }
 }
 

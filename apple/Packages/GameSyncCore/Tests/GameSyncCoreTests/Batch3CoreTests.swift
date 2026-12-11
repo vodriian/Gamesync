@@ -58,7 +58,7 @@ struct Batch3CoreTests {
         )
         #expect(!switchSelection.picks.isEmpty)
         for pick in switchSelection.picks {
-            #expect(pick.game.associatedDeviceIDs.contains("switch-2"))
+            #expect(pick.game.matchesDevice(id: "switch-2", name: "Switch 2"))
         }
         #expect((switchSelection.rejections[.device] ?? 0) > 0)
 

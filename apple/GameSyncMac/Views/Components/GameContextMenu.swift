@@ -110,5 +110,9 @@ struct GameContextMenuItems: View {
         Button(game.personal.hidden ? "Unhide Game" : "Hide Game") {
             store.setHidden(!game.personal.hidden, for: game.id)
         }
+
+        Button("Delete Game", role: .destructive) {
+            store.deleteGame(id: game.id)
+        }
     }
 }

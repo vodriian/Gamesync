@@ -51,7 +51,7 @@ struct GameSyncCommands: Commands {
                 store.activeImportSource = .playStation
             }
 
-            Button("Import GameSync Library…") {
+            Button("Import Legacy Library…") {
                 store.presentImportPanel()
             }
             .keyboardShortcut("i", modifiers: [.command, .shift])

@@ -109,7 +109,7 @@ struct GameSyncCoreTests {
         #expect(totalGrouped == owned.count)
     }
 
-    @Test("Grouping by device uses associated devices and collects unassigned games")
+    @Test("Grouping by device uses matched devices and collects unassigned games")
     func deviceGrouping() throws {
         let demo = try DemoLibrary.load()
         var games = demo.games
@@ -117,9 +117,9 @@ struct GameSyncCoreTests {
         games[idx].personal.activeDeviceID = "steam-deck"
         games[idx].personal.installedDeviceIDs = ["steam-deck", "switch-2"]
 
-        let unassignedIdx = try #require(games.firstIndex { $0.title == "Portal 2" })
-        games[unassignedIdx].personal.activeDeviceID = nil
-        games[unassignedIdx].personal.installedDeviceIDs = []
+        // A manual game with no device or owned platform falls into "No device assigned".
+        let unassignedGame = Game(title: "Unassigned Indie", summary: "Manual entry")
+        games.append(unassignedGame)
 
         let owned = LibraryQuery.filteredAndSorted(
             games: games,
@@ -137,7 +137,7 @@ struct GameSyncCoreTests {
         #expect(deck.games.contains { $0.title == "Hades" })
         #expect(switch2.games.contains { $0.title == "Hades" })
         #expect(none.title == "No device assigned")
-        #expect(none.games.contains { $0.title == "Portal 2" })
+        #expect(none.games.contains { $0.title == "Unassigned Indie" })
     }
 
     @Test("Play now excludes hidden, wishlisted, completed, and dropped games")
@@ -184,5 +184,54 @@ struct GameSyncCoreTests {
         #expect(groups.count == SmartKind.allCases.count)
         let genres = try #require(groups.first { $0.kind == .genre })
         #expect(!genres.items.isEmpty)
+    }
+
+    @Test("Steam-synced games automatically appear under Steam Deck in Smart Devices")
+    func steamSyncMapsToSteamDeckSmartGroup() throws {
+        let definitions = LibraryDefinitions(
+            devices: [
+                GamingDevice(id: "steam-deck-oled", name: "Steam Deck OLED", symbolName: "gamecontroller"),
+                GamingDevice(id: "ps5", name: "PS5", symbolName: "tv")
+            ]
+        )
+
+        // 1. Newly synced Steam game gets mapped to the user's Steam Deck device.
+        let merged = SteamLibraryMerger.mergeOwnedGames(
+            [SteamOwnedGame(appID: 1145360, name: "Hades", playtimeMinutes: 120)],
+            into: [],
+            defaultStatusID: "backlog",
+            definitions: definitions
+        )
+        #expect(merged.games.first?.personal.installedDeviceIDs == ["steam-deck-oled"])
+
+        // 2. Previously synced Steam game with empty installedDeviceIDs still matches Smart Devices -> Steam Deck.
+        let legacySteamGame = Game(
+            title: "Balatro",
+            summary: "",
+            personal: PersonalData(
+                statusID: "backlog",
+                installedDeviceIDs: [],
+                platformCopies: [.steam: PlatformCopy(state: .owned, source: .steamSync)]
+            ),
+            steam: SteamMetadata(appID: 2379780)
+        )
+        // 3. Wishlisted Steam game is excluded from Smart Devices.
+        let wishlisted = Game(
+            title: "Silksong",
+            summary: "",
+            personal: PersonalData(statusID: "wishlist"),
+            steam: SteamMetadata(appID: 1030300, wishlist: WishlistEntry(priority: 1))
+        )
+
+        let groups = LibraryQuery.smartGroups(
+            from: merged.games + [legacySteamGame, wishlisted],
+            definitions: definitions
+        )
+        let devicesGroup = try #require(groups.first { $0.kind == .device })
+        let deckItem = try #require(devicesGroup.items.first {
+            if case .device(let id, _) = $0.rule { return id == "steam-deck-oled" }
+            return false
+        })
+        #expect(deckItem.count == 2)
     }
 }

@@ -61,6 +61,17 @@ struct IOSSettingsView: View {
                         .onChange(of: steamAPIKey) { _, val in
                             store.saveSecret(val, for: .steamAPIKey)
                         }
+                    NavigationLink {
+                        IOSRegionPickerView(selectedCode: $store.storeCountry)
+                    } label: {
+                        LabeledContent("Store Region", value: IOSRegionPickerView.label(for: store.storeCountry))
+                    }
+                    Toggle("Add deleted games on sync", isOn: $store.readdDeletedSteamGamesOnSync)
+                    if !store.definitions.deletedSteamAppIDs.isEmpty {
+                        Button("Reset Skipped Steam Games (\(store.definitions.deletedSteamAppIDs.count))") {
+                            store.clearDeletedSteamGamesList()
+                        }
+                    }
                     Button {
                         store.syncSteamNow()
                     } label: {
@@ -87,6 +98,40 @@ struct IOSSettingsView: View {
                 }
 
                 Section {
+                    if store.isEnrichingLibrary {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                ProgressView()
+                                Text(store.libraryEnrichmentProgress ?? "Fetching covers & details…")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Button("Cancel", role: .destructive) {
+                                    store.cancelLibraryEnrichment()
+                                }
+                                .font(.caption.weight(.semibold))
+                            }
+                            ProgressView(value: store.libraryEnrichmentFraction, total: 1.0)
+                        }
+                    } else {
+                        let missing = store.gamesNeedingMetadataCount
+                        Button {
+                            store.enrichMissingLibraryMetadata()
+                        } label: {
+                            HStack {
+                                Label("Fetch Missing Covers & Details", systemImage: "photo.on.rectangle.angled")
+                                Spacer()
+                                if missing > 0 {
+                                    Text("\(missing)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .disabled(missing == 0)
+                    }
+
                     SecureField("RAWG API Key", text: $rawgAPIKey)
                         .onChange(of: rawgAPIKey) { _, val in
                             store.saveSecret(val, for: .rawgAPIKey)
@@ -151,6 +196,68 @@ struct IOSSettingsView: View {
                 Button("Cancel", role: .cancel) {}
             }
         }
+    }
+}
+
+private struct IOSRegionPickerView: View {
+    @Binding var selectedCode: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchText = ""
+
+    struct RegionOption: Identifiable, Hashable {
+        let code: String
+        let name: String
+        var id: String { code }
+        var displayLabel: String { "\(name) (\(code))" }
+    }
+
+    static let allRegions: [RegionOption] = {
+        let english = Locale(identifier: "en_US")
+        return Locale.Region.isoRegions
+            .compactMap { region -> RegionOption? in
+                let code = region.identifier
+                guard code.count == 2, code.allSatisfy(\.isLetter) else { return nil }
+                guard let name = english.localizedString(forRegionCode: code), !name.isEmpty else { return nil }
+                return RegionOption(code: code.uppercased(), name: name)
+            }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }()
+
+    static func label(for code: String) -> String {
+        let upper = code.uppercased()
+        return allRegions.first(where: { $0.code == upper })?.displayLabel ?? upper
+    }
+
+    private var filtered: [RegionOption] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return Self.allRegions }
+        return Self.allRegions.filter {
+            $0.name.localizedStandardContains(q) || $0.code.localizedStandardContains(q)
+        }
+    }
+
+    var body: some View {
+        List(filtered) { option in
+            Button {
+                selectedCode = option.code
+                dismiss()
+            } label: {
+                HStack {
+                    Text(option.name)
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text(option.code)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                    if option.code.caseInsensitiveCompare(selectedCode) == .orderedSame {
+                        Image(systemName: "checkmark")
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Store Region")
+        .searchable(text: $searchText, prompt: "Search country (e.g. Ukraine, UA)")
     }
 }
 

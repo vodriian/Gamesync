@@ -14,15 +14,19 @@ struct SettingsView: View {
                 SyncSettingsTab(store: store)
             }
 
-            Tab("Steam & AI", systemImage: "sparkles") {
-                IntegrationsSettingsTab(store: store)
+            Tab("Platforms", systemImage: "gamecontroller") {
+                PlatformsSettingsTab(store: store)
+            }
+
+            Tab("AI", systemImage: "sparkles") {
+                AISettingsTab(store: store)
             }
 
             Tab("Appearance", systemImage: "paintbrush") {
                 AppearanceSettingsTab(store: store)
             }
         }
-        .frame(width: 560, height: 470)
+        .frame(width: 580, height: 520)
     }
 }
 
@@ -91,7 +95,7 @@ private struct GeneralSettingsTab: View {
                 }
 
                 if let legacyURL = store.detectedLegacyLibraryURL {
-                    LabeledContent("Existing GameSync Library") {
+                    LabeledContent("Existing Legacy Library") {
                         Button("Import Now") {
                             store.importLegacyLibrary(from: legacyURL)
                         }
@@ -111,7 +115,7 @@ private struct GeneralSettingsTab: View {
                     }
                 }
 
-                Text("Importing reads your existing GameSync.library or Steam.library folder without changing or deleting source files.")
+                Text("Importing reads an existing library folder without changing or deleting source files.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -245,7 +249,7 @@ private struct SyncSettingsTab: View {
 
             if !store.cloudSyncAvailability.isLive {
                 Section("Enable Live iCloud Sync") {
-                    Text("Open apple/GameSync.xcodeproj in Xcode, pick your Apple Developer Team in Signing & Capabilities, and add iCloud (CloudKit) + Keychain Sharing using GameSyncMac.entitlements.template.")
+                    Text("Sign Picked with your Apple Developer Team in Xcode and enable iCloud (CloudKit) + Keychain Sharing to activate private sync.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -255,17 +259,12 @@ private struct SyncSettingsTab: View {
     }
 }
 
-private struct IntegrationsSettingsTab: View {
+private struct PlatformsSettingsTab: View {
     @Bindable var store: AppStore
     @State private var steamAPIKey = ""
-    @State private var aiAPIKey = ""
     @State private var rawgAPIKey = ""
     @State private var igdbClientID = ""
     @State private var igdbClientSecret = ""
-
-    private var selectedProvider: AIProviderDescriptor {
-        AIProviderDescriptor.provider(id: store.aiProviderID) ?? AIProviderDescriptor.all[0]
-    }
 
     var body: some View {
         Form {
@@ -281,13 +280,24 @@ private struct IntegrationsSettingsTab: View {
                         store.saveSecret(newValue, for: .steamAPIKey)
                     }
 
-                Picker("Store Region", selection: $store.storeCountry) {
-                    Text("United States (US)").tag("US")
-                    Text("European Union (DE)").tag("DE")
-                    Text("United Kingdom (GB)").tag("GB")
-                    Text("Canada (CA)").tag("CA")
-                    Text("Australia (AU)").tag("AU")
-                    Text("Japan (JP)").tag("JP")
+                LabeledContent("Store Region") {
+                    SearchableRegionPicker(selectedCode: $store.storeCountry)
+                }
+
+                Toggle("Add deleted games on sync", isOn: $store.readdDeletedSteamGamesOnSync)
+
+                if !store.definitions.deletedSteamAppIDs.isEmpty {
+                    HStack {
+                        let count = store.definitions.deletedSteamAppIDs.count
+                        Text("\(count) deleted Steam \(count == 1 ? "game" : "games") skipped on sync.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Reset Skipped") {
+                            store.clearDeletedSteamGamesList()
+                        }
+                        .controlSize(.small)
+                    }
                 }
 
                 HStack {
@@ -314,6 +324,122 @@ private struct IntegrationsSettingsTab: View {
                 }
             }
 
+            Section("Switch & PlayStation") {
+                HStack(spacing: 10) {
+                    Button {
+                        store.activeImportSource = .switchList
+                    } label: {
+                        Label("Import Switch List…", systemImage: "dpad")
+                    }
+
+                    Button {
+                        store.activeImportSource = .playStation
+                    } label: {
+                        Label("Import from PlayStation (PS5)…", systemImage: "tv")
+                    }
+                }
+
+                Text("Imported games automatically fetch covers, critic scores, and descriptions in the background.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Covers & Game Details") {
+                if store.isEnrichingLibrary {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(store.libraryEnrichmentProgress ?? "Fetching covers & details…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            Button("Cancel") {
+                                store.cancelLibraryEnrichment()
+                            }
+                        }
+                        ProgressView(value: store.libraryEnrichmentFraction, total: 1.0)
+                    }
+                } else {
+                    HStack {
+                        let missingCount = store.gamesNeedingMetadataCount
+                        Text(
+                            missingCount == 0
+                                ? "All games have covers and details."
+                                : "\(missingCount) \(missingCount == 1 ? "game" : "games") missing cover art or About details."
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                        Spacer()
+
+                        Button("Fetch Missing Info") {
+                            store.enrichMissingLibraryMetadata()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(store.gamesNeedingMetadataCount == 0)
+                    }
+                }
+            }
+
+            Section("Game Catalog & Search (RAWG / IGDB)") {
+                SecureField("RAWG API Key", text: $rawgAPIKey, prompt: Text("Stored in macOS Keychain"))
+                    .onChange(of: rawgAPIKey) { _, newValue in
+                        store.saveSecret(newValue, for: .rawgAPIKey)
+                    }
+
+                HStack {
+                    Text("Powers live Switch, PS5, and PC autosuggestions and Switch/PS5 cover & detail lookups (20,000 free requests/month).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Link("Get RAWG key", destination: URL(string: "https://rawg.io/apidocs")!)
+                        .font(.caption)
+                }
+
+                Divider()
+
+                TextField("Twitch Client ID (IGDB)", text: $igdbClientID, prompt: Text("Optional · macOS Keychain"))
+                    .onChange(of: igdbClientID) { _, newValue in
+                        store.saveSecret(newValue, for: .igdbClientID)
+                    }
+
+                SecureField("Twitch Client Secret (IGDB)", text: $igdbClientSecret, prompt: Text("Optional · macOS Keychain"))
+                    .onChange(of: igdbClientSecret) { _, newValue in
+                        store.saveSecret(newValue, for: .igdbClientSecret)
+                    }
+
+                HStack {
+                    Text("Steam Store & OpenCritic work with no key. Add RAWG or IGDB for Switch/PS5 exclusives, box art, and platform availability.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Link("Get IGDB key", destination: URL(string: "https://dev.twitch.tv/console/apps")!)
+                        .font(.caption)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            steamAPIKey = store.readSecret(.steamAPIKey)
+            rawgAPIKey = store.readSecret(.rawgAPIKey)
+            igdbClientID = store.readSecret(.igdbClientID)
+            igdbClientSecret = store.readSecret(.igdbClientSecret)
+        }
+    }
+}
+
+private struct AISettingsTab: View {
+    @Bindable var store: AppStore
+    @State private var aiAPIKey = ""
+
+    private var selectedProvider: AIProviderDescriptor {
+        AIProviderDescriptor.provider(id: store.aiProviderID) ?? AIProviderDescriptor.all[0]
+    }
+
+    var body: some View {
+        Form {
             Section("AI Profile Analysis") {
                 Picker("Provider", selection: $store.aiProviderID) {
                     ForEach(AIProviderDescriptor.all) { provider in
@@ -363,6 +489,7 @@ private struct IntegrationsSettingsTab: View {
                         Button("Analyze Missing") {
                             store.analyzeMissingProfilesWithAI()
                         }
+                        .buttonStyle(.borderedProminent)
                     }
                 }
 
@@ -370,53 +497,136 @@ private struct IntegrationsSettingsTab: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-
-            Section("Game Catalog & Search (RAWG / IGDB)") {
-                SecureField("RAWG API Key", text: $rawgAPIKey, prompt: Text("Stored in macOS Keychain"))
-                    .onChange(of: rawgAPIKey) { _, newValue in
-                        store.saveSecret(newValue, for: .rawgAPIKey)
-                    }
-
-                HStack {
-                    Text("Powers live Switch, PS5, and PC autosuggestions when adding games (20,000 free requests/month).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Link("Get RAWG key", destination: URL(string: "https://rawg.io/apidocs")!)
-                        .font(.caption)
-                }
-
-                Divider()
-
-                TextField("Twitch Client ID (IGDB)", text: $igdbClientID, prompt: Text("Optional · macOS Keychain"))
-                    .onChange(of: igdbClientID) { _, newValue in
-                        store.saveSecret(newValue, for: .igdbClientID)
-                    }
-
-                SecureField("Twitch Client Secret (IGDB)", text: $igdbClientSecret, prompt: Text("Optional · macOS Keychain"))
-                    .onChange(of: igdbClientSecret) { _, newValue in
-                        store.saveSecret(newValue, for: .igdbClientSecret)
-                    }
-
-                HStack {
-                    Text("Steam Store & OpenCritic work with no key. Add RAWG or IGDB for Switch/PS5 exclusives, box art, and platform availability.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Link("Get IGDB key", destination: URL(string: "https://dev.twitch.tv/console/apps")!)
-                        .font(.caption)
-                }
-            }
         }
         .formStyle(.grouped)
         .onAppear {
-            steamAPIKey = store.readSecret(.steamAPIKey)
-            rawgAPIKey = store.readSecret(.rawgAPIKey)
-            igdbClientID = store.readSecret(.igdbClientID)
-            igdbClientSecret = store.readSecret(.igdbClientSecret)
             if !selectedProvider.isLocal {
                 aiAPIKey = store.readSecret(.aiProviderKey(selectedProvider.id))
             }
+        }
+    }
+}
+
+private struct StoreRegionOption: Identifiable, Hashable {
+    let code: String
+    let name: String
+    var id: String { code }
+    var displayLabel: String { "\(name) (\(code))" }
+
+    static let all: [StoreRegionOption] = {
+        let english = Locale(identifier: "en_US")
+        return Locale.Region.isoRegions
+            .compactMap { region -> StoreRegionOption? in
+                let code = region.identifier
+                guard code.count == 2, code.allSatisfy(\.isLetter) else { return nil }
+                guard let name = english.localizedString(forRegionCode: code), !name.isEmpty else { return nil }
+                return StoreRegionOption(code: code.uppercased(), name: name)
+            }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }()
+
+    static func label(for code: String) -> String {
+        let upper = code.uppercased()
+        return all.first(where: { $0.code == upper })?.displayLabel ?? upper
+    }
+}
+
+private struct SearchableRegionPicker: View {
+    @Binding var selectedCode: String
+    @State private var isPresented = false
+    @State private var searchText = ""
+
+    private var filtered: [StoreRegionOption] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return StoreRegionOption.all }
+        return StoreRegionOption.all.filter {
+            $0.name.localizedStandardContains(q) || $0.code.localizedStandardContains(q)
+        }
+    }
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Text(StoreRegionOption.label(for: selectedCode))
+                    .foregroundStyle(.primary)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+            }
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("Search country (e.g. Ukraine, UA)…", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.callout)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+
+                Divider()
+
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(filtered) { option in
+                            let isSelected = option.code.caseInsensitiveCompare(selectedCode) == .orderedSame
+                            Button {
+                                selectedCode = option.code
+                                searchText = ""
+                                isPresented = false
+                            } label: {
+                                HStack {
+                                    Text(option.name)
+                                        .font(.callout.weight(isSelected ? .semibold : .regular))
+                                    Spacer()
+                                    Text(option.code)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                    if isSelected {
+                                        Image(systemName: "checkmark")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    isSelected ? Color.accentColor.opacity(0.12) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(6)
+                }
+                .frame(height: 240)
+            }
+            .frame(width: 260)
         }
     }
 }

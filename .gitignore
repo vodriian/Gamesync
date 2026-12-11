@@ -7,5 +7,6 @@ vite.config.ts.*
 .env
 desktop/target/
 apple/Packages/*/.build/
+apple/Packages/*/.swiftpm/
 apple/GameSync.xcodeproj/xcuserdata/
 apple/GameSync.xcodeproj/project.xcworkspace/xcuserdata/

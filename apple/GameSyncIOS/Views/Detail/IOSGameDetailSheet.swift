@@ -24,6 +24,7 @@ struct IOSGameDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selectedTab: IOSDetailTab = .about
     @State private var hapticCounter = 0
+    @State private var confirmDelete = false
 
     var body: some View {
         NavigationStack {
@@ -87,8 +88,40 @@ struct IOSGameDetailSheet: View {
                             }
                         }
                     }
-                    ToolbarItem(placement: .confirmationAction) {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Menu {
+                            Button {
+                                store.enrichAboutMetadata(for: game.id)
+                            } label: {
+                                Label("Refresh About Info", systemImage: "arrow.clockwise")
+                            }
+                            Button(game.personal.hidden ? "Unhide Game" : "Hide Game") {
+                                store.setHidden(!game.personal.hidden, for: game.id)
+                            }
+                            Divider()
+                            Button(role: .destructive) {
+                                confirmDelete = true
+                            } label: {
+                                Label("Delete Game", systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+
                         Button("Done") { dismiss() }
+                    }
+                }
+                .confirmationDialog("Delete “\(game.title)”?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                    Button("Delete Game", role: .destructive) {
+                        store.deleteGame(id: game.id)
+                        dismiss()
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    if game.steam != nil {
+                        Text("Steam sync will skip this game unless “Add deleted games on sync” is enabled in Settings.")
+                    } else {
+                        Text("Removes this game from your library.")
                     }
                 }
                 .onAppear {
@@ -617,12 +650,23 @@ private struct IOSAboutGameSection: View {
     let game: Game
     let store: IOSAppStore
 
+    @State private var showMatchPicker = false
+    @State private var matchQuery = ""
+    @State private var suggestedMatches: [GameSearchSuggestion] = []
+    @State private var isSearchingMatches = false
+    @State private var hasSearchedMatches = false
+    @State private var matchSearchTask: Task<Void, Never>?
+
     private var about: GameAboutMetadata {
         game.effectiveAbout
     }
 
     private var isEnriching: Bool {
         store.enrichingGameIDs.contains(game.id)
+    }
+
+    private var needsMatch: Bool {
+        game.coverResource == nil || !about.hasRichMedia
     }
 
     private var genreAndFeaturePills: [(label: String, symbol: String?)] {
@@ -744,6 +788,17 @@ private struct IOSAboutGameSection: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            showMatchPicker.toggle()
+                        }
+                        if showMatchPicker && suggestedMatches.isEmpty {
+                            loadInitialMatchSuggestions()
+                        }
+                    } label: {
+                        Label(showMatchPicker ? "Hide" : "Fix match", systemImage: "magnifyingglass")
+                            .font(.caption.weight(.semibold))
+                    }
+                    Button {
                         store.enrichAboutMetadata(for: game.id)
                     } label: {
                         HStack(spacing: 5) {
@@ -759,6 +814,10 @@ private struct IOSAboutGameSection: View {
                         }
                     }
                     .disabled(isEnriching)
+                }
+
+                if showMatchPicker || (needsMatch && !isEnriching) {
+                    iosMatchSuggestionsCard
                 }
 
                 Text(about.summary ?? "No description saved yet.")
@@ -800,9 +859,119 @@ private struct IOSAboutGameSection: View {
             .padding(.horizontal, 20)
         }
         .task(id: game.id) {
+            showMatchPicker = false
+            suggestedMatches = []
+            hasSearchedMatches = false
+            matchQuery = GameMetadataClient.fallbackQueries(for: game.title).last ?? game.title
             if !about.isCacheFresh && !about.hasRichMedia {
                 store.enrichAboutMetadata(for: game.id, silent: true)
             }
+            if needsMatch {
+                loadInitialMatchSuggestions()
+            }
+        }
+        .onChange(of: matchQuery) { _, newValue in
+            guard showMatchPicker || needsMatch else { return }
+            scheduleCustomMatchSearch(newValue)
+        }
+        .onDisappear {
+            matchSearchTask?.cancel()
+        }
+    }
+
+    private var iosMatchSuggestionsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(needsMatch ? "Match cover & details" : "Replace cover & About info")
+                .font(.subheadline.weight(.semibold))
+
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("Search title…", text: $matchQuery)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if isSearchingMatches {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            if !suggestedMatches.isEmpty {
+                VStack(spacing: 8) {
+                    ForEach(suggestedMatches.prefix(5)) { item in
+                        HStack(spacing: 10) {
+                            if let coverURL = item.coverURL {
+                                IOSCachedRemoteImage(urlString: coverURL, maxPixelSize: 180)
+                                    .frame(width: 34, height: 46)
+                                    .clipShape(.rect(cornerRadius: 6, style: .continuous))
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                Text([item.releaseYear, item.sourceName].compactMap { $0 }.joined(separator: " · "))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Use") {
+                                showMatchPicker = false
+                                store.applyMatchedSuggestion(item, to: game.id, replaceCover: true)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(isEnriching)
+                        }
+                    }
+                }
+            } else if hasSearchedMatches && !isSearchingMatches {
+                Text(
+                    store.activeSearchProviderLabel == "Steam"
+                        ? "No Steam match found. Add a free RAWG key in Settings for Switch/PS5 and non-Steam titles."
+                        : "No matches found. Try shortening the title."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func loadInitialMatchSuggestions() {
+        matchSearchTask?.cancel()
+        isSearchingMatches = true
+        let title = game.title
+        matchSearchTask = Task {
+            let results = await store.suggestMatches(for: title)
+            guard !Task.isCancelled else { return }
+            suggestedMatches = results
+            isSearchingMatches = false
+            hasSearchedMatches = true
+        }
+    }
+
+    private func scheduleCustomMatchSearch(_ rawQuery: String) {
+        matchSearchTask?.cancel()
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else {
+            suggestedMatches = []
+            isSearchingMatches = false
+            return
+        }
+        isSearchingMatches = true
+        matchSearchTask = Task {
+            try? await Task.sleep(for: .milliseconds(260))
+            guard !Task.isCancelled else { return }
+            let results = await store.searchCatalog(query: trimmed)
+            guard !Task.isCancelled else { return }
+            suggestedMatches = results
+            isSearchingMatches = false
+            hasSearchedMatches = true
         }
     }
 
