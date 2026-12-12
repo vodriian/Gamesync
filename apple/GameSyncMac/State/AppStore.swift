@@ -105,11 +105,21 @@ enum AppAppearanceMode: String, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class AppStore {
-    var definitions: LibraryDefinitions
-    var games: [Game]
+    var definitions: LibraryDefinitions {
+        didSet { invalidateDefinitionDerivedCaches() }
+    }
+    var games: [Game] {
+        didSet { invalidateGameDerivedCaches() }
+    }
 
     // Navigation & selection
-    var destination: SidebarDestination = .scope(.all)
+    var destination: SidebarDestination = .scope(.all) {
+        didSet {
+            if oldValue != destination {
+                invalidateDisplayedCaches()
+            }
+        }
+    }
     var selectedGameIDs: Set<UUID> = []
     var openedGameID: UUID?
     var openedDetailTab: GameDetailTab = .about
@@ -121,15 +131,30 @@ final class AppStore {
     @ObservationIgnored private var libraryEnrichmentTask: Task<Void, Never>?
 
     // Presentation & filtering
-    var filter = LibraryFilter()
+    var filter = LibraryFilter() {
+        didSet {
+            if oldValue != filter {
+                invalidateDisplayedCaches()
+            }
+        }
+    }
     var sort: SortField = .title {
-        didSet { persistPreferencesIfReady() }
+        didSet {
+            if oldValue != sort { invalidateDisplayedCaches() }
+            persistPreferencesIfReady()
+        }
     }
     var sortDescending = false {
-        didSet { persistPreferencesIfReady() }
+        didSet {
+            if oldValue != sortDescending { invalidateDisplayedCaches() }
+            persistPreferencesIfReady()
+        }
     }
     var groupBy: GroupBy = .none {
-        didSet { persistPreferencesIfReady() }
+        didSet {
+            if oldValue != groupBy { cachedDisplayedSections = nil }
+            persistPreferencesIfReady()
+        }
     }
     var gridOptions = GridDisplayOptions() {
         didSet { persistPreferencesIfReady() }
@@ -192,6 +217,10 @@ final class AppStore {
     var lastSteamSyncMessage: String?
     var isAnalyzingAI = false
     var aiProgressMessage: String?
+    /// Models the current provider reports for the saved key. In memory only;
+    /// reloaded by Test Connection or when AI settings open with a key present.
+    var aiAvailableModels: [AIModelOption] = []
+    var isLoadingAIModels = false
     var isSyncingCloud = false
     var cloudSyncAvailability: CloudSyncAvailability = .unsignedLocalBuild
     var lastCloudSyncAt: Date?
@@ -213,6 +242,47 @@ final class AppStore {
     @ObservationIgnored private var isHydrating = true
     @ObservationIgnored private var steamSyncTask: Task<Void, Never>?
     @ObservationIgnored private var aiAnalysisTask: Task<Void, Never>?
+
+    // Derived query caches invalidated via property didSet so SwiftUI body re-evaluations
+    // (scrolling, view-mode switches, sidebar selection) never re-scan/re-sort the full library.
+    @ObservationIgnored private var cachedDisplayedGames: [Game]?
+    @ObservationIgnored private var cachedDisplayedSections: [GameSection]?
+    @ObservationIgnored private var cachedSmartGroups: [SmartGroup]?
+    @ObservationIgnored private var cachedHomeSummary: HomeSummary?
+    @ObservationIgnored private var cachedDuplicateGroups: [DuplicateGroup]?
+    @ObservationIgnored private var cachedAllPersonalTags: [String]?
+    @ObservationIgnored private var cachedScopeCounts: [LibraryScope: Int] = [:]
+    @ObservationIgnored private var cachedGamesByID: [UUID: Game]?
+    @ObservationIgnored private var cachedStatusesByID: [String: StatusDefinition]?
+    @ObservationIgnored private var cachedDevicesByID: [String: GamingDevice]?
+    @ObservationIgnored private var cachedCollectionsByID: [UUID: GameCollection]?
+
+    private func invalidateDisplayedCaches() {
+        cachedDisplayedGames = nil
+        cachedDisplayedSections = nil
+    }
+
+    private func invalidateGameDerivedCaches() {
+        cachedDisplayedGames = nil
+        cachedDisplayedSections = nil
+        cachedSmartGroups = nil
+        cachedHomeSummary = nil
+        cachedDuplicateGroups = nil
+        cachedAllPersonalTags = nil
+        cachedScopeCounts.removeAll(keepingCapacity: true)
+        cachedGamesByID = nil
+    }
+
+    private func invalidateDefinitionDerivedCaches() {
+        cachedDisplayedGames = nil
+        cachedDisplayedSections = nil
+        cachedSmartGroups = nil
+        cachedHomeSummary = nil
+        cachedDuplicateGroups = nil
+        cachedStatusesByID = nil
+        cachedDevicesByID = nil
+        cachedCollectionsByID = nil
+    }
 
     init() {
         self.definitions = LibraryDefinitions()
@@ -281,7 +351,16 @@ final class AppStore {
 
     var displayedGames: [Game] {
         guard let scope = currentScope else { return [] }
-        return LibraryQuery.filteredAndSorted(
+        // Register @Observable dependencies even on cache hits.
+        _ = games.count
+        _ = definitions.statuses.count
+        _ = filter
+        _ = sort
+        _ = sortDescending
+        if let cached = cachedDisplayedGames {
+            return cached
+        }
+        let computed = LibraryQuery.filteredAndSorted(
             games: games,
             definitions: definitions,
             scope: scope,
@@ -289,26 +368,56 @@ final class AppStore {
             sort: sort,
             descending: sortDescending
         )
+        cachedDisplayedGames = computed
+        return computed
     }
 
     var displayedSections: [GameSection] {
-        LibraryQuery.sections(from: displayedGames, definitions: definitions, groupBy: groupBy)
+        _ = groupBy
+        let gamesList = displayedGames
+        if let cached = cachedDisplayedSections {
+            return cached
+        }
+        let computed = LibraryQuery.sections(from: gamesList, definitions: definitions, groupBy: groupBy)
+        cachedDisplayedSections = computed
+        return computed
     }
 
     var smartGroups: [SmartGroup] {
-        LibraryQuery.smartGroups(from: games, definitions: definitions)
+        _ = games.count
+        _ = definitions.devices.count
+        if let cached = cachedSmartGroups {
+            return cached
+        }
+        let computed = LibraryQuery.smartGroups(from: games, definitions: definitions)
             .filter { $0.kind != .bestOn }
+        cachedSmartGroups = computed
+        return computed
     }
 
     var homeSummary: HomeSummary {
-        LibraryQuery.homeSummary(from: games, definitions: definitions)
+        _ = games.count
+        _ = definitions.statuses.count
+        if let cached = cachedHomeSummary {
+            return cached
+        }
+        let computed = LibraryQuery.homeSummary(from: games, definitions: definitions)
+        cachedHomeSummary = computed
+        return computed
     }
 
     var duplicateGroups: [DuplicateGroup] {
-        LibraryDuplicateEngine.findDuplicates(
+        _ = games.count
+        _ = definitions.dismissedDuplicateKeys.count
+        if let cached = cachedDuplicateGroups {
+            return cached
+        }
+        let computed = LibraryDuplicateEngine.findDuplicates(
             in: games,
             dismissedKeys: definitions.dismissedDuplicateKeys
         )
+        cachedDuplicateGroups = computed
+        return computed
     }
 
     func openDuplicatesReview() {
@@ -400,15 +509,25 @@ final class AppStore {
 
     var openedGame: Game? {
         guard let openedGameID else { return nil }
-        return games.first { $0.id == openedGameID }
+        return game(id: openedGameID)
     }
 
     func game(id: UUID) -> Game? {
-        games.first { $0.id == id }
+        _ = games.count
+        if cachedGamesByID == nil {
+            cachedGamesByID = Dictionary(uniqueKeysWithValues: games.map { ($0.id, $0) })
+        }
+        return cachedGamesByID?[id]
     }
 
     func count(for scope: LibraryScope) -> Int {
-        LibraryQuery.count(games: games, in: scope)
+        _ = games.count
+        if let cached = cachedScopeCounts[scope] {
+            return cached
+        }
+        let computed = LibraryQuery.count(games: games, in: scope)
+        cachedScopeCounts[scope] = computed
+        return computed
     }
 
     func title(for destination: SidebarDestination) -> String {
@@ -441,12 +560,20 @@ final class AppStore {
         }
     }
 
+    private func statusDefinition(for statusID: String) -> StatusDefinition? {
+        _ = definitions.statuses.count
+        if cachedStatusesByID == nil {
+            cachedStatusesByID = Dictionary(uniqueKeysWithValues: definitions.statuses.map { ($0.id, $0) })
+        }
+        return cachedStatusesByID?[statusID]
+    }
+
     func statusName(for statusID: String) -> String {
-        definitions.status(for: statusID)?.name ?? statusID.capitalized
+        statusDefinition(for: statusID)?.name ?? statusID.capitalized
     }
 
     func statusColor(for statusID: String) -> Color {
-        switch definitions.status(for: statusID)?.tintName {
+        switch statusDefinition(for: statusID)?.tintName {
         case "green": .green
         case "blue": .blue
         case "orange": .orange
@@ -454,6 +581,26 @@ final class AppStore {
         case "red": .red
         default: .secondary
         }
+    }
+
+    func devices(for game: Game) -> [GamingDevice] {
+        _ = definitions.devices.count
+        let ids = game.associatedDeviceIDs
+        guard !ids.isEmpty else { return [] }
+        if cachedDevicesByID == nil {
+            cachedDevicesByID = Dictionary(uniqueKeysWithValues: definitions.devices.map { ($0.id, $0) })
+        }
+        return definitions.devices.filter { ids.contains($0.id) }
+    }
+
+    func collections(for game: Game) -> [GameCollection] {
+        _ = definitions.collections.count
+        let ids = game.personal.collectionIDs
+        guard !ids.isEmpty else { return [] }
+        if cachedCollectionsByID == nil {
+            cachedCollectionsByID = Dictionary(uniqueKeysWithValues: definitions.collections.map { ($0.id, $0) })
+        }
+        return ids.compactMap { cachedCollectionsByID?[$0] }
     }
 
     // MARK: - Reversible personal edits (SQLite + UndoManager)
@@ -493,6 +640,10 @@ final class AppStore {
 
     /// Unique personal tags across the library, sorted alphabetically for stable chip positions.
     var allPersonalTags: [String] {
+        _ = games.count
+        if let cached = cachedAllPersonalTags {
+            return cached
+        }
         var seen: [String: String] = [:]
         for game in games {
             for tag in game.personal.tags {
@@ -502,9 +653,11 @@ final class AppStore {
                 }
             }
         }
-        return seen.values.sorted {
+        let sorted = seen.values.sorted {
             $0.localizedStandardCompare($1) == .orderedAscending
         }
+        cachedAllPersonalTags = sorted
+        return sorted
     }
 
     func toggleTag(_ tag: String, for gameID: UUID) {
@@ -700,7 +853,9 @@ final class AppStore {
     func togglePlayingDevice(_ deviceID: String, for gameID: UUID) {
         let deviceName = definitions.device(for: deviceID)?.name ?? deviceID
         guard let updated = mutateGame(id: gameID, actionName: "Toggle \(deviceName)", mutation: { game in
-            var devices = Array(game.associatedDeviceIDs)
+            // Start from the user's picks only, so import hints (Steam Deck from
+            // Steam sync) drop out once the user chooses devices themselves.
+            var devices = Array(game.playingDeviceIDs)
             if let idx = devices.firstIndex(of: deviceID) {
                 devices.remove(at: idx)
             } else {
@@ -716,7 +871,7 @@ final class AppStore {
             }
         }) else { return }
 
-        if updated.associatedDeviceIDs.contains(deviceID) {
+        if updated.playingDeviceIDs.contains(deviceID) {
             pushToast(title: "Added \(deviceName)", detail: updated.title)
         }
     }
@@ -2235,25 +2390,73 @@ final class AppStore {
         )
     }
 
+    /// Key check first (lists models), then a one-line health check of the chosen
+    /// model. If the saved model is not offered for this key, the provider default
+    /// (or the newest listed model) is selected before the health check.
     func testAIConnection() {
-        guard let config = currentAIConfig() else { return }
+        guard var config = currentAIConfig() else { return }
         isAnalyzingAI = true
-        aiProgressMessage = "Testing \(config.provider.name)…"
+        isLoadingAIModels = true
+        aiProgressMessage = "Checking \(config.provider.name) key…"
 
         aiAnalysisTask = Task {
             defer {
                 isAnalyzingAI = false
+                isLoadingAIModels = false
                 aiAnalysisTask = nil
             }
             do {
-                let reply = try await AIClient().testConnection(config: config)
-                aiProgressMessage = "Connected (\(reply.prefix(24)))"
+                let client = AIClient()
+                let models = try await client.listModels(config: config)
+                aiAvailableModels = models
+                if let replacement = Self.preferredModel(current: config.model, provider: config.provider, models: models),
+                   replacement != config.model {
+                    aiModel = replacement
+                    guard let refreshed = currentAIConfig() else { return }
+                    config = refreshed
+                }
+
+                aiProgressMessage = "Testing \(config.model)…"
+                _ = try await client.testConnection(config: config)
+                aiProgressMessage = "Connected · \(config.model) · \(models.count) \(models.count == 1 ? "model" : "models") available"
                 pushToast(kind: .success, title: "\(config.provider.name) connected", detail: config.model)
+            } catch is CancellationError {
+                aiProgressMessage = "Test cancelled"
             } catch {
                 aiProgressMessage = error.localizedDescription
                 pushToast(kind: .warning, title: "AI connection failed", detail: error.localizedDescription)
             }
         }
+    }
+
+    /// Quietly loads the model list (no health check, no toast) so the Model picker
+    /// is filled when AI settings open with a key already saved.
+    func loadAIModelsIfNeeded() {
+        guard aiAvailableModels.isEmpty, !isLoadingAIModels, !isAnalyzingAI,
+              let config = currentAIConfig(),
+              config.provider.isLocal || !(config.apiKey ?? "").isEmpty else { return }
+        isLoadingAIModels = true
+        Task {
+            defer { isLoadingAIModels = false }
+            if let models = try? await AIClient().listModels(config: config),
+               aiProviderID == config.provider.id {
+                aiAvailableModels = models
+            }
+        }
+    }
+
+    /// Drops the loaded list when the provider or key changes; it belonged to the old one.
+    func resetAIModels() {
+        aiAvailableModels = []
+        aiProgressMessage = nil
+    }
+
+    private static func preferredModel(current: String, provider: AIProviderDescriptor, models: [AIModelOption]) -> String? {
+        guard !models.isEmpty, !models.contains(where: { $0.id == current }) else { return nil }
+        if models.contains(where: { $0.id == provider.defaultModel }) {
+            return provider.defaultModel
+        }
+        return models.first?.id
     }
 
     func cancelAIAnalysis() {

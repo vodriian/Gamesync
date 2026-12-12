@@ -247,7 +247,7 @@ private struct IOSPersonalDetailSection: View {
                         ScrollView(.horizontal) {
                             HStack(spacing: 8) {
                                 ForEach(store.definitions.devices) { device in
-                                    let active = game.associatedDeviceIDs.contains(device.id)
+                                    let active = game.playingDeviceIDs.contains(device.id)
                                     Button {
                                         onHaptic()
                                         withAnimation(.snappy(duration: 0.16)) {
@@ -848,7 +848,7 @@ private struct IOSAboutGameSection: View {
 
                 if let rawURL = about.storeURL, let storeURL = URL(string: rawURL) {
                     Link(destination: storeURL) {
-                        Label("Open on Steam Store", systemImage: "arrow.up.right.square")
+                        Label("Open in Store", systemImage: "arrow.up.right.square")
                             .font(.subheadline.weight(.medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 11)

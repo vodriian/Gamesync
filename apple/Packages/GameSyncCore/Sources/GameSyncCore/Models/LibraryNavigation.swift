@@ -144,7 +144,11 @@ public struct LibraryFilter: Hashable, Sendable {
 }
 
 public enum SmartKind: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case device
+    /// Store platforms with an owned copy (Steam, Switch, PS5).
+    case ownedOn
+    /// Devices the user picked in "Playing on".
+    case playingOn
+    case status
     case bestOn
     case rating
     case playtime
@@ -155,7 +159,9 @@ public enum SmartKind: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     public var label: String {
         switch self {
-        case .device: "Devices"
+        case .ownedOn: "Owned on"
+        case .playingOn: "Playing on"
+        case .status: "Status"
         case .bestOn: "Best on"
         case .rating: "Rating"
         case .playtime: "Playtime"
@@ -166,7 +172,9 @@ public enum SmartKind: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     public var symbolName: String {
         switch self {
-        case .device: "gamecontroller"
+        case .ownedOn: "bag"
+        case .playingOn: "gamecontroller"
+        case .status: "circle.inset.filled"
         case .bestOn: "checkmark.seal"
         case .rating: "star"
         case .playtime: "clock"
@@ -231,7 +239,11 @@ public enum PlaytimeBand: String, CaseIterable, Hashable, Sendable {
 }
 
 public enum SmartRule: Hashable, Sendable {
+    /// Broad device match (picked, installed, or owned on the device's platform). Used by filters and iOS.
     case device(id: String, name: String)
+    case ownedOn(StorePlatform)
+    case playingOn(id: String, name: String)
+    case status(id: String, name: String)
     case bestOn(BestOnTarget)
     case rating(RatingBand)
     case playtime(PlaytimeBand)
@@ -241,6 +253,9 @@ public enum SmartRule: Hashable, Sendable {
     public var label: String {
         switch self {
         case .device(_, let name): name
+        case .ownedOn(let platform): platform.label
+        case .playingOn(_, let name): name
+        case .status(_, let name): name
         case .bestOn(let target): target.label
         case .rating(let band): band.label
         case .playtime(let band): band.label
@@ -252,6 +267,9 @@ public enum SmartRule: Hashable, Sendable {
     public var persistenceKey: String {
         switch self {
         case .device(let id, _): "device:\(id)"
+        case .ownedOn(let platform): "ownedOn:\(platform.rawValue)"
+        case .playingOn(let id, _): "playingOn:\(id)"
+        case .status(let id, _): "status:\(id)"
         case .bestOn(let target): "bestOn:\(target.rawValue)"
         case .rating(let band): "rating:\(band.rawValue)"
         case .playtime(let band): "playtime:\(band.rawValue)"
@@ -264,6 +282,12 @@ public enum SmartRule: Hashable, Sendable {
         switch self {
         case .device(let id, let name):
             game.matchesDevice(id: id, name: name)
+        case .ownedOn(let platform):
+            game.platformAccess(for: platform) == .owned
+        case .playingOn(let id, _):
+            game.playingDeviceIDs.contains(id)
+        case .status(let id, _):
+            game.personal.statusID == id
         case .bestOn(let target):
             game.effectiveBestOn == target
         case .rating(let band):

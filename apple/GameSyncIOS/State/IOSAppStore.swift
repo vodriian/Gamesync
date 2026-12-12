@@ -302,7 +302,9 @@ final class IOSAppStore {
     /// Toggles a device in the game's multi-device "Playing on" list while keeping `activeDeviceID` synced.
     func togglePlayingDevice(_ deviceID: String, for gameID: UUID) {
         mutateGame(id: gameID) { game in
-            var devices = Array(game.associatedDeviceIDs)
+            // Start from the user's picks only, so import hints (Steam Deck from
+            // Steam sync) drop out once the user chooses devices themselves.
+            var devices = Array(game.playingDeviceIDs)
             if let idx = devices.firstIndex(of: deviceID) {
                 devices.remove(at: idx)
             } else {

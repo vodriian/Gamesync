@@ -51,7 +51,7 @@ struct LibraryTableView: View {
             .width(min: 100, ideal: 120)
 
             TableColumn("Devices") { game in
-                let devices = store.definitions.devices.filter { game.associatedDeviceIDs.contains($0.id) }
+                let devices = store.devices(for: game)
                 if !devices.isEmpty {
                     HStack(spacing: 5) {
                         ForEach(devices.prefix(2)) { device in
@@ -78,7 +78,7 @@ struct LibraryTableView: View {
             .width(min: 110, ideal: 155)
 
             TableColumn("Collections") { game in
-                let cols = store.definitions.collections.filter { game.personal.collectionIDs.contains($0.id) }
+                let cols = store.collections(for: game)
                 if !cols.isEmpty {
                     HStack(spacing: 5) {
                         ForEach(cols.prefix(2)) { col in

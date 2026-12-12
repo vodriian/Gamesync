@@ -246,4 +246,35 @@ struct IntegrationsTests {
         #expect(wishGame.steam?.wishlist?.priceText == "₴225")
         #expect(wishGame.steam?.wishlist?.discountPercent == 50)
     }
+
+    @Test("AI model list parser filters non-chat OpenAI models, strips Gemini prefixes, and sorts newest first")
+    func aiModelListParsing() throws {
+        let openAI = Data(#"{"data":[{"id":"gpt-old","created":100},{"id":"text-embedding-3-small","created":300},{"id":"gpt-new","created":200},{"id":"whisper-1","created":400}]}"#.utf8)
+        #expect(AIClient.parseModelList(data: openAI, providerID: "openai").map(\.id) == ["gpt-new", "gpt-old"])
+
+        let anthropic = Data(#"{"data":[{"id":"claude-a","display_name":"Claude A","created_at":"2025-01-01T00:00:00Z"},{"id":"claude-b","display_name":"Claude B","created_at":"2026-01-01T00:00:00Z"}]}"#.utf8)
+        let claude = AIClient.parseModelList(data: anthropic, providerID: "claude")
+        #expect(claude.map(\.id) == ["claude-b", "claude-a"])
+        #expect(claude.first?.displayName == "Claude B")
+
+        let gemini = Data(#"{"object":"list","data":[{"id":"models/gemini-2.5-flash"},{"id":"models/text-embedding-004"}]}"#.utf8)
+        #expect(AIClient.parseModelList(data: gemini, providerID: "gemini").map(\.id) == ["gemini-2.5-flash"])
+
+        #expect(AIClient.parseModelList(data: Data("not json".utf8), providerID: "openai").isEmpty)
+    }
+
+    @Test("AI error parser returns the provider's message instead of raw JSON")
+    func aiErrorMessageParsing() {
+        let openAI = Data(#"{"error":{"message":"Unsupported value: 'temperature'.","type":"invalid_request_error"}}"#.utf8)
+        #expect(AIClient.errorMessage(from: openAI) == "Unsupported value: 'temperature'.")
+
+        let gemini = Data(#"[{"error":{"code":400,"message":"API key not valid."}}]"#.utf8)
+        #expect(AIClient.errorMessage(from: gemini) == "API key not valid.")
+
+        let ollama = Data(#"{"error":"model 'x' not found"}"#.utf8)
+        #expect(AIClient.errorMessage(from: ollama) == "model 'x' not found")
+
+        #expect(AIClient.errorMessage(from: Data("Bad Gateway".utf8)) == "Bad Gateway")
+        #expect(AIClient.errorMessage(from: Data()) == "Request rejected")
+    }
 }

@@ -941,6 +941,13 @@ public struct Game: Identifiable, Hashable, Codable, Sendable {
         return set
     }
 
+    /// Devices the user picked in "Playing on". Importers fill `installedDeviceIDs`
+    /// as a hint (Steam sync adds Steam Deck) but never set `activeDeviceID`, while
+    /// every user pick does. So a game with no active device has no playing devices.
+    public var playingDeviceIDs: Set<String> {
+        personal.activeDeviceID == nil ? [] : associatedDeviceIDs
+    }
+
     /// True when the game is explicitly assigned to the device OR owned on the storefront
     /// platform that naturally runs on it (e.g. owned Steam games on Steam Deck).
     public func matchesDevice(id: String, name: String = "") -> Bool {

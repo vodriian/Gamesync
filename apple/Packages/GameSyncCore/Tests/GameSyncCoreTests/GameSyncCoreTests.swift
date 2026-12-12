@@ -180,14 +180,17 @@ struct GameSyncCoreTests {
     @Test("Smart groups compute non-empty bands and genres")
     func smartGroups() throws {
         let demo = try DemoLibrary.load()
-        let groups = LibraryQuery.smartGroups(from: demo.games)
+        let groups = LibraryQuery.smartGroups(from: demo.games, definitions: demo.definitions)
         #expect(groups.count == SmartKind.allCases.count)
+        #expect(groups.prefix(3).map(\.kind) == [.ownedOn, .playingOn, .status])
+        let statuses = try #require(groups.first { $0.kind == .status })
+        #expect(!statuses.items.isEmpty)
         let genres = try #require(groups.first { $0.kind == .genre })
         #expect(!genres.items.isEmpty)
     }
 
-    @Test("Steam-synced games automatically appear under Steam Deck in Smart Devices")
-    func steamSyncMapsToSteamDeckSmartGroup() throws {
+    @Test("Smart Owned on follows store ownership; Playing on counts only devices the user picked")
+    func ownedOnVersusPlayingOn() throws {
         let definitions = LibraryDefinitions(
             devices: [
                 GamingDevice(id: "steam-deck-oled", name: "Steam Deck OLED", symbolName: "gamecontroller"),
@@ -195,27 +198,33 @@ struct GameSyncCoreTests {
             ]
         )
 
-        // 1. Newly synced Steam game gets mapped to the user's Steam Deck device.
+        // Steam sync still adds the Steam Deck as an import hint, without an active device.
         let merged = SteamLibraryMerger.mergeOwnedGames(
             [SteamOwnedGame(appID: 1145360, name: "Hades", playtimeMinutes: 120)],
             into: [],
             defaultStatusID: "backlog",
             definitions: definitions
         )
-        #expect(merged.games.first?.personal.installedDeviceIDs == ["steam-deck-oled"])
+        let hades = try #require(merged.games.first)
+        #expect(hades.personal.installedDeviceIDs == ["steam-deck-oled"])
+        #expect(hades.playingDeviceIDs.isEmpty)
 
-        // 2. Previously synced Steam game with empty installedDeviceIDs still matches Smart Devices -> Steam Deck.
-        let legacySteamGame = Game(
-            title: "Balatro",
+        // Owned on Steam and PS5, picked PS5 in "Playing on" (user picks set the active device).
+        let cyberpunk = Game(
+            title: "Cyberpunk 2077",
             summary: "",
             personal: PersonalData(
-                statusID: "backlog",
-                installedDeviceIDs: [],
-                platformCopies: [.steam: PlatformCopy(state: .owned, source: .steamSync)]
+                statusID: "paused",
+                activeDeviceID: "ps5",
+                installedDeviceIDs: ["ps5"],
+                platformCopies: [
+                    .steam: PlatformCopy(state: .owned, source: .steamSync),
+                    .ps5: PlatformCopy(state: .owned, source: .psnImport)
+                ]
             ),
-            steam: SteamMetadata(appID: 2379780)
+            steam: SteamMetadata(appID: 1091500)
         )
-        // 3. Wishlisted Steam game is excluded from Smart Devices.
+        // Wishlisted games stay out of both groups.
         let wishlisted = Game(
             title: "Silksong",
             summary: "",
@@ -223,15 +232,23 @@ struct GameSyncCoreTests {
             steam: SteamMetadata(appID: 1030300, wishlist: WishlistEntry(priority: 1))
         )
 
-        let groups = LibraryQuery.smartGroups(
-            from: merged.games + [legacySteamGame, wishlisted],
-            definitions: definitions
-        )
-        let devicesGroup = try #require(groups.first { $0.kind == .device })
-        let deckItem = try #require(devicesGroup.items.first {
-            if case .device(let id, _) = $0.rule { return id == "steam-deck-oled" }
-            return false
+        let groups = LibraryQuery.smartGroups(from: [hades, cyberpunk, wishlisted], definitions: definitions)
+
+        let owned = try #require(groups.first { $0.kind == .ownedOn })
+        let ownedCounts = Dictionary(uniqueKeysWithValues: owned.items.compactMap { item -> (StorePlatform, Int)? in
+            if case .ownedOn(let platform) = item.rule { return (platform, item.count) }
+            return nil
         })
-        #expect(deckItem.count == 2)
+        #expect(ownedCounts == [.steam: 2, .ps5: 1])
+
+        let playing = try #require(groups.first { $0.kind == .playingOn })
+        let playingCounts = Dictionary(uniqueKeysWithValues: playing.items.compactMap { item -> (String, Int)? in
+            if case .playingOn(let id, _) = item.rule { return (id, item.count) }
+            return nil
+        })
+        #expect(playingCounts == ["ps5": 1])
+
+        // The broad device rule (filters, iOS) still maps owned Steam games to the Deck.
+        #expect(SmartRule.device(id: "steam-deck-oled", name: "Steam Deck OLED").matches(hades))
     }
 }

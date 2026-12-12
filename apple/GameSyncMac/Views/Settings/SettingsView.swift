@@ -476,19 +476,29 @@ private struct AISettingsTab: View {
                     if let provider = AIProviderDescriptor.provider(id: newID) {
                         store.aiModel = provider.defaultModel
                         aiAPIKey = provider.isLocal ? "" : store.readSecret(.aiProviderKey(provider.id))
+                        store.resetAIModels()
+                        store.loadAIModelsIfNeeded()
                     }
                 }
 
-                TextField("Model", text: $store.aiModel, prompt: Text(selectedProvider.defaultModel))
-
+                // Order follows the setup flow: key → Test Connection → pick a model.
                 if selectedProvider.isLocal {
                     TextField("Local server URL", text: $store.aiLocalEndpoint, prompt: Text("http://localhost:11434"))
+                        .onSubmit {
+                            store.resetAIModels()
+                            store.loadAIModelsIfNeeded()
+                        }
                 } else {
                     SecureField("\(selectedProvider.name) API Key", text: $aiAPIKey, prompt: Text("Stored in macOS Keychain"))
-                        .onChange(of: aiAPIKey) { _, newValue in
+                        .onChange(of: aiAPIKey) { oldValue, newValue in
                             store.saveSecret(newValue, for: .aiProviderKey(selectedProvider.id))
+                            if oldValue != newValue {
+                                store.resetAIModels()
+                            }
                         }
                 }
+
+                modelRow
 
                 HStack {
                     if store.isAnalyzingAI {
@@ -506,7 +516,9 @@ private struct AISettingsTab: View {
                             Text(status)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                                .lineLimit(3)
+                                .textSelection(.enabled)
+                                .help(status)
                         }
                         Spacer()
                         Button("Test Connection") {
@@ -528,6 +540,40 @@ private struct AISettingsTab: View {
         .onAppear {
             if !selectedProvider.isLocal {
                 aiAPIKey = store.readSecret(.aiProviderKey(selectedProvider.id))
+            }
+            store.loadAIModelsIfNeeded()
+        }
+    }
+
+    /// Picker of the models the key can use. Before a list loads it shows the saved
+    /// model and a hint; the saved model stays selectable even if the list omits it.
+    @ViewBuilder
+    private var modelRow: some View {
+        let models = store.aiAvailableModels
+        if models.isEmpty {
+            LabeledContent("Model") {
+                HStack(spacing: 8) {
+                    if store.isLoadingAIModels {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Text(store.aiModel.isEmpty ? selectedProvider.defaultModel : store.aiModel)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text("Test Connection to load the models your key can use.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            Picker("Model", selection: $store.aiModel) {
+                if !models.contains(where: { $0.id == store.aiModel }) {
+                    Text("\(store.aiModel) (not available)").tag(store.aiModel)
+                    Divider()
+                }
+                ForEach(models) { model in
+                    Text(model.displayName == model.id ? model.id : "\(model.displayName) (\(model.id))")
+                        .tag(model.id)
+                }
             }
         }
     }

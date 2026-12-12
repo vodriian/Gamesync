@@ -118,7 +118,7 @@ struct GameDetailSheet: View {
                         .padding(.top, 12)
                         .padding(.bottom, 24)
                     }
-                    // Soft top edge so rows fade out under the pinned tabs instead of being cut.
+                    // Soft top edge so rows fade out transparently over the key-art backdrop.
                     .mask {
                         VStack(spacing: 0) {
                             LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
@@ -285,12 +285,16 @@ struct GameDetailSheet: View {
                 maxPixelSize: 480
             )
             .frame(width: 106)
+            .background {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color.white)
+                    .shadow(color: glow.opacity(0.3), radius: 11, y: 14)
+                    .shadow(color: glow.opacity(0.22), radius: 27, y: 4)
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .strokeBorder(Color.white, lineWidth: 4)
             }
-            .shadow(color: glow.opacity(0.3), radius: 11, y: 14)
-            .shadow(color: glow.opacity(0.22), radius: 27, y: 4)
 
             VStack(alignment: .leading, spacing: 12) {
                 Text(game.title)
@@ -446,7 +450,7 @@ struct GameDetailSheet: View {
 
                     HStack(spacing: 8) {
                         ForEach(store.definitions.devices) { device in
-                            let active = game.associatedDeviceIDs.contains(device.id)
+                            let active = game.playingDeviceIDs.contains(device.id)
                             Button {
                                 withAnimation(.snappy(duration: 0.16)) {
                                     store.togglePlayingDevice(device.id, for: game.id)
@@ -1032,10 +1036,10 @@ private struct MacAboutGameSection: View {
 
             overviewSection
 
-            // 16:9 screenshot carousel (disk + memory cached)
+            // 16:9 screenshot carousel (disk + memory cached, lazy so off-screen shots decode on scroll)
             if !about.screenshotURLs.isEmpty {
                 ScrollView(.horizontal) {
-                    HStack(spacing: 12) {
+                    LazyHStack(spacing: 12) {
                         ForEach(about.screenshotURLs, id: \.self) { rawURL in
                             CachedRemoteImage(urlString: rawURL, maxPixelSize: 640)
                                 .frame(width: 310, height: 174)
@@ -1064,7 +1068,7 @@ private struct MacAboutGameSection: View {
                         .foregroundStyle(.secondary)
 
                     ScrollView(.horizontal) {
-                        HStack(spacing: 12) {
+                        LazyHStack(spacing: 12) {
                             ForEach(about.videos) { video in
                                 if let linkURL = URL(string: video.videoURL) {
                                     Link(destination: linkURL) {
@@ -1158,7 +1162,7 @@ private struct MacAboutGameSection: View {
 
             if let rawURL = about.storeURL, let storeURL = URL(string: rawURL) {
                 Link(destination: storeURL) {
-                    Label("Open on Steam Store", systemImage: "arrow.up.right.square")
+                    Label("Open in Store", systemImage: "arrow.up.right.square")
                         .font(.callout.weight(.medium))
                 }
                 .padding(.top, 2)
@@ -1516,20 +1520,32 @@ private extension GameAboutMetadata {
 private struct DetailBackdrop: View {
     let candidateURLs: [String]
 
-    @State private var image: NSImage?
+    @State private var loadedImage: NSImage?
+    @State private var loadedURLs: [String] = []
+    @State private var hasSettled = false
 
     private static let height: CGFloat = 600
-    private static let maxPixelSize = 1400
+    private static let maxPixelSize = 960
+
+    private var cachedFirstImage: NSImage? {
+        for url in candidateURLs {
+            if let hit = RemoteMediaImageCache.shared.cachedImage(for: url, maxPixelSize: Self.maxPixelSize) {
+                return hit
+            }
+        }
+        return nil
+    }
 
     var body: some View {
         let background = Color(nsColor: .windowBackgroundColor)
+        let resolvedImage = (loadedURLs == candidateURLs ? loadedImage : nil) ?? cachedFirstImage
 
         Color.clear
             .frame(height: Self.height)
             .frame(maxWidth: .infinity)
             .overlay(alignment: .top) {
-                if let image {
-                    Image(nsImage: image)
+                if let resolvedImage {
+                    Image(nsImage: resolvedImage)
                         .resizable()
                         .scaledToFill()
                         .frame(height: Self.height, alignment: .top)
@@ -1550,20 +1566,39 @@ private struct DetailBackdrop: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .task(id: candidateURLs) {
-                image = nil
+                if let hit = cachedFirstImage {
+                    loadedImage = hit
+                    loadedURLs = candidateURLs
+                    hasSettled = true
+                    return
+                }
+                let startedAt = ContinuousClock.now
+                let shouldWaitForSlideIn = !hasSettled
+                loadedImage = nil
+                loadedURLs = candidateURLs
                 for url in candidateURLs {
-                    var loaded = RemoteMediaImageCache.shared.cachedImage(for: url, maxPixelSize: Self.maxPixelSize)
-                    if loaded == nil {
-                        loaded = await RemoteMediaImageCache.shared.loadImage(for: url, maxPixelSize: Self.maxPixelSize)
-                    }
-                    if let loaded {
+                    if let loaded = await RemoteMediaImageCache.shared.loadImage(for: url, maxPixelSize: Self.maxPixelSize) {
                         guard !Task.isCancelled else { return }
-                        withAnimation(.easeOut(duration: 0.25)) {
-                            image = loaded
+                        // Inserting an image mid-way through the drawer's 0.28s `.move(edge: .trailing)`
+                        // transition places it at final resting coordinates while the drawer is still moving.
+                        // Wait for initial slide-in to settle, then fade in cleanly in place.
+                        if shouldWaitForSlideIn {
+                            let elapsed = ContinuousClock.now - startedAt
+                            let settleDelay = Duration.milliseconds(280)
+                            if elapsed < settleDelay {
+                                try? await Task.sleep(for: settleDelay - elapsed)
+                            }
+                            guard !Task.isCancelled else { return }
+                        }
+                        hasSettled = true
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            loadedImage = loaded
+                            loadedURLs = candidateURLs
                         }
                         return
                     }
                 }
+                hasSettled = true
             }
     }
 }

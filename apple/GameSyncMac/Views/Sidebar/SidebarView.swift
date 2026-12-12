@@ -10,6 +10,8 @@ struct SidebarView: View {
     @AppStorage("sidebar.smartExpanded") private var smartExpanded = true
     /// Comma-separated `SmartKind` raw values of the open Smart groups.
     @AppStorage("sidebar.expandedSmartKinds") private var expandedSmartKindsRaw = ""
+    /// Parent row that holds the Owned on and Playing on groups.
+    @AppStorage("sidebar.devicesExpanded") private var devicesExpanded = false
     @State private var showingNewCollectionPopover = false
     @State private var newCollectionName = ""
     @State private var renamingCollection: GameCollection?
@@ -40,6 +42,51 @@ struct SidebarView: View {
         )
     }
 
+    private static let deviceKinds: Set<SmartKind> = [.ownedOn, .playingOn]
+
+    private func smartGroupRow(_ group: SmartGroup, showsIcon: Bool) -> some View {
+        DisclosureGroup(isExpanded: smartKindBinding(group.kind)) {
+            ForEach(group.items) { item in
+                let scope = LibraryScope.smart(item.rule)
+                HStack(spacing: 8) {
+                    if case .status(let statusID, _) = item.rule {
+                        Circle()
+                            .fill(store.statusColor(for: statusID))
+                            .frame(width: 7, height: 7)
+                    }
+                    Text(item.rule.label)
+                        .lineLimit(1)
+                    Spacer()
+                    Text(item.count, format: .number)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .tag(SidebarDestination.scope(scope))
+                .contextMenu {
+                    if case .tag(let tagName) = item.rule {
+                        Button("Rename Tag…") {
+                            renameTagText = tagName
+                            renamingTag = RenamingTag(name: tagName)
+                        }
+                        Divider()
+                        Button("Delete Tag", role: .destructive) {
+                            store.deleteTag(tagName)
+                        }
+                    }
+                }
+            }
+        } label: {
+            if showsIcon {
+                Label(group.kind.label, systemImage: group.kind.symbolName)
+                    .font(.callout)
+                    .listItemTint(.monochrome)
+            } else {
+                Text(group.kind.label)
+                    .font(.callout)
+            }
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             List(selection: $store.destination) {
@@ -58,8 +105,9 @@ struct SidebarView: View {
                     scopeRow(.favorites, title: "Favorites", symbol: "heart", filledSymbol: "heart.fill")
                     scopeRow(.wishlist, title: "Wishlist", symbol: "tag", filledSymbol: "tag.fill")
 
-                    if !store.duplicateGroups.isEmpty {
-                        duplicatesRow
+                    let duplicateCount = store.duplicateGroups.count
+                    if duplicateCount > 0 {
+                        duplicatesRow(count: duplicateCount)
                     }
 
                     if store.showHiddenInSidebar || store.count(for: .hidden) > 0 {
@@ -112,43 +160,29 @@ struct SidebarView: View {
                 }
 
                 Section {
-                    ForEach(smartExpanded ? store.smartGroups : []) { group in
-                        if !group.items.isEmpty {
-                            DisclosureGroup(isExpanded: smartKindBinding(group.kind)) {
-                                ForEach(group.items) { item in
-                                    let scope = LibraryScope.smart(item.rule)
-                                    HStack(spacing: 8) {
-                                        Text(item.rule.label)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        Text(item.count, format: .number)
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .tag(SidebarDestination.scope(scope))
-                                    .contextMenu {
-                                        if case .tag(let tagName) = item.rule {
-                                            Button("Rename Tag…") {
-                                                renameTagText = tagName
-                                                renamingTag = RenamingTag(name: tagName)
-                                            }
-                                            Divider()
-                                            Button("Delete Tag", role: .destructive) {
-                                                store.deleteTag(tagName)
-                                            }
-                                        }
-                                    }
-                                }
-                            } label: {
-                                Label(group.kind.label, systemImage: group.kind.symbolName)
-                                    .font(.callout)
-                                    .listItemTint(.monochrome)
+                    let groups = smartExpanded ? store.smartGroups.filter { !$0.items.isEmpty } : []
+                    let deviceGroups = groups.filter { Self.deviceKinds.contains($0.kind) }
+
+                    // Owned on and Playing on are two views of one question ("which
+                    // devices?"), so they nest under a single Devices row.
+                    if !deviceGroups.isEmpty {
+                        DisclosureGroup(isExpanded: $devicesExpanded) {
+                            ForEach(deviceGroups) { group in
+                                smartGroupRow(group, showsIcon: false)
                             }
+                        } label: {
+                            Label("Devices", systemImage: "gamecontroller")
+                                .font(.callout)
+                                .listItemTint(.monochrome)
                         }
+                    }
+
+                    ForEach(groups.filter { !Self.deviceKinds.contains($0.kind) }) { group in
+                        smartGroupRow(group, showsIcon: true)
                     }
                 } header: {
                     SidebarSectionHeader(
-                        title: "Smart",
+                        title: "Smart Lists",
                         isExpanded: $smartExpanded,
                         motionDisabled: motionDisabled
                     )
@@ -246,8 +280,7 @@ struct SidebarView: View {
         .listItemTint(.monochrome)
     }
 
-    private var duplicatesRow: some View {
-        let count = store.duplicateGroups.count
+    private func duplicatesRow(count: Int) -> some View {
         let isSelected = store.destination == .duplicates
         return HStack(spacing: 8) {
             Label("Duplicates", systemImage: isSelected ? "square.on.square.fill" : "square.on.square")

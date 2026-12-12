@@ -138,18 +138,24 @@ private struct GridGameTile: View {
                         cornerRadius: 10,
                         maxPixelSize: 480
                     )
+                    .background {
+                        // Shadow on a simple opaque rounded rect avoids CoreAnimation offscreen
+                        // alpha-mask rasterization for every tile in the 450+ game grid.
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color(nsColor: .controlBackgroundColor))
+                            .shadow(
+                                color: .black.opacity(isHovering ? 0.22 : 0.10),
+                                radius: isHovering ? 12 : 5,
+                                x: 0,
+                                y: isHovering ? 6 : 2
+                            )
+                    }
                     .overlay {
                         if isSelected {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .strokeBorder(Color.accentColor, lineWidth: 2.5)
                         }
                     }
-                    .shadow(
-                        color: .black.opacity(isHovering ? 0.22 : 0.10),
-                        radius: isHovering ? 12 : 5,
-                        x: 0,
-                        y: isHovering ? 6 : 2
-                    )
                     .offset(y: isHovering && !motionDisabled ? -3 : 0)
                     .animation(.spring(duration: 0.22, bounce: 0.15), value: isHovering)
 

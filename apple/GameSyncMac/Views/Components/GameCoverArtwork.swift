@@ -2,18 +2,43 @@ import GameSyncCore
 import SwiftUI
 
 /// Renders a downsampled 2:3 game cover with a calm placeholder when artwork is missing.
+/// Checks memory cache synchronously (zero flicker on hits) and decodes misses off-main-thread
+/// so fast scrolling never stalls the UI thread.
 struct GameCoverArtwork: View {
     let title: String
     let coverResource: String?
     var cornerRadius: CGFloat = 10
-    var maxPixelSize: Int = 600
+    var maxPixelSize: Int = 480
+
+    @State private var loadedImage: NSImage?
+    @State private var loadedKey: CoverLoadKey?
+
+    private struct CoverLoadKey: Equatable {
+        let resource: String?
+        let bucket: Int
+    }
+
+    private var currentKey: CoverLoadKey {
+        CoverLoadKey(
+            resource: coverResource,
+            bucket: CoverImageCache.bucketSize(for: maxPixelSize)
+        )
+    }
 
     var body: some View {
+        let key = currentKey
+        let resolved: NSImage? = {
+            if loadedKey == key, let loadedImage {
+                return loadedImage
+            }
+            return CoverImageCache.shared.cachedImage(for: coverResource, maxPixelSize: maxPixelSize)
+        }()
+
         // Color.clear strictly owns the 2:3 layout frame so 1:1 PS5 or 16:9 RAWG covers never overflow grid cells.
         Color.clear
             .aspectRatio(2.0 / 3.0, contentMode: .fit)
             .overlay {
-                if let nsImage = CoverImageCache.shared.image(for: coverResource, maxPixelSize: maxPixelSize) {
+                if let nsImage = resolved {
                     Image(nsImage: nsImage)
                         .resizable()
                         .scaledToFill()
@@ -46,6 +71,22 @@ struct GameCoverArtwork: View {
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+            }
+            .task(id: key) {
+                guard let resource = key.resource, !resource.isEmpty else {
+                    loadedImage = nil
+                    loadedKey = key
+                    return
+                }
+                if let cached = CoverImageCache.shared.cachedImage(for: resource, maxPixelSize: key.bucket) {
+                    loadedImage = cached
+                    loadedKey = key
+                    return
+                }
+                let decoded = await CoverImageCache.shared.loadImage(for: resource, maxPixelSize: key.bucket)
+                guard !Task.isCancelled else { return }
+                loadedImage = decoded
+                loadedKey = key
             }
     }
 }
@@ -102,12 +143,6 @@ struct PhysicalGameCardView: View {
                     perspective: 0.42
                 )
                 .scaleEffect(isHovering && !motionDisabled ? 1.022 : 1.0)
-                .shadow(
-                    color: .black.opacity(isHovering ? 0.28 : 0.14),
-                    radius: isHovering ? 22 : 10,
-                    x: 0,
-                    y: isHovering ? 14 : 6
-                )
                 .animation(.spring(duration: 0.28, bounce: 0.18), value: isHovering)
                 .animation(.interactiveSpring(response: 0.18, dampingFraction: 0.85), value: pointerNormalized)
         }
@@ -134,7 +169,7 @@ struct PhysicalGameCardView: View {
                     title: game.title,
                     coverResource: game.coverResource,
                     cornerRadius: 10,
-                    maxPixelSize: 720
+                    maxPixelSize: 480
                 )
 
                 if game.personal.favorite {
@@ -213,7 +248,18 @@ struct PhysicalGameCardView: View {
             .padding(.top, 2)
             .padding(.bottom, 12)
         }
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background {
+            // Apply drop shadow to the simple card shape instead of the composited view tree
+            // so CoreAnimation avoids offscreen alpha-channel shadow passes per card.
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .shadow(
+                    color: .black.opacity(isHovering ? 0.28 : 0.14),
+                    radius: isHovering ? 22 : 10,
+                    x: 0,
+                    y: isHovering ? 14 : 6
+                )
+        }
         .overlay {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(

@@ -33,21 +33,33 @@ enum AppStoragePaths {
     }
 }
 
-/// Bounded in-memory cover image cache with ImageIO downsampling.
+/// Bounded in-memory cover image cache with off-main-thread ImageIO downsampling.
 /// Supports both imported local covers (`local:<filename>`) and bundled demo covers (`covers/<id>.jpg`).
+///
+/// Unifies requests into two pixel buckets (`160` for Table/Board rows, `480` for Grid/Cards/Hero)
+/// so switching views reuses already-decoded covers instead of decoding 4+ copies per game.
 @MainActor
 final class CoverImageCache {
     static let shared = CoverImageCache()
 
+    private static let thumbnailBucket = 160
+    private static let cardBucket = 480
+
     private let cache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 500
-        cache.totalCostLimit = 112 * 1024 * 1024
+        cache.countLimit = 240
+        cache.totalCostLimit = 48 * 1024 * 1024
         return cache
     }()
     private var auraColorCache: [String: Color] = [:]
+    /// Bounded worker queue so fast scrolling never floods libdispatch with hundreds of concurrent ImageIO decodes.
+    private static let decodeLimiter = DecodeConcurrencyLimiter(maxConcurrent: 4)
 
     private init() {}
+
+    static func bucketSize(for requested: Int) -> Int {
+        requested <= 200 ? thumbnailBucket : cardBucket
+    }
 
     func auraColor(for resource: String?) -> Color {
         guard let resource, !resource.isEmpty else {
@@ -56,42 +68,83 @@ final class CoverImageCache {
         if let cached = auraColorCache[resource] {
             return cached
         }
-        guard let img = image(for: resource, maxPixelSize: 64),
-              let sampled = Self.dominantAccentColor(from: img) else {
+        // Prefer an already-cached image to avoid synchronous disk I/O on the main thread.
+        if let existing = cachedImage(for: resource, maxPixelSize: Self.thumbnailBucket),
+           let sampled = Self.dominantAccentColor(from: existing) {
+            auraColorCache[resource] = sampled
+            return sampled
+        }
+        guard let url = Self.resolveURL(for: resource, coversDirectory: AppStoragePaths.coversDirectory),
+              let decoded = Self.downsample(url: url, maxPixelSize: Self.thumbnailBucket),
+              let sampled = Self.dominantAccentColor(from: NSImage(cgImage: decoded.cgImage, size: NSSize(width: decoded.cgImage.width, height: decoded.cgImage.height))) else {
             return Color(red: 0.42, green: 0.49, blue: 0.68)
         }
         auraColorCache[resource] = sampled
         return sampled
     }
 
-    func image(for resource: String?, maxPixelSize: Int = 640) -> NSImage? {
+    /// Synchronous memory-only lookup. Never touches disk or ImageIO on the main thread.
+    /// When requesting a thumbnail bucket, also reuses an already-cached card image to avoid
+    /// re-decoding when switching from Grid/Cards to Board/Table.
+    func cachedImage(for resource: String?, maxPixelSize: Int = 480) -> NSImage? {
         guard let resource, !resource.isEmpty else { return nil }
-        let key = "\(resource)@\(maxPixelSize)" as NSString
+        let bucket = Self.bucketSize(for: maxPixelSize)
+        let key = "\(resource)@\(bucket)" as NSString
         if let cached = cache.object(forKey: key) {
             return cached
         }
-
-        let resolvedURL: URL?
-        if resource.hasPrefix("local:") {
-            let filename = String(resource.dropFirst("local:".count))
-            let url = AppStoragePaths.coversDirectory.appendingPathComponent(filename)
-            resolvedURL = FileManager.default.fileExists(atPath: url.path) ? url : nil
-        } else {
-            resolvedURL = DemoLibrary.coverURL(for: resource)
+        if bucket == Self.thumbnailBucket {
+            let largerKey = "\(resource)@\(Self.cardBucket)" as NSString
+            if let larger = cache.object(forKey: largerKey) {
+                return larger
+            }
         }
+        return nil
+    }
 
-        guard let url = resolvedURL,
-              let downsampled = Self.downsample(url: url, maxPixelSize: maxPixelSize) else {
+    /// Decodes a cover off `@MainActor` with cancellation support for fast scrolling.
+    func loadImage(for resource: String?, maxPixelSize: Int = 480) async -> NSImage? {
+        guard let resource, !resource.isEmpty else { return nil }
+        if let existing = cachedImage(for: resource, maxPixelSize: maxPixelSize) {
+            return existing
+        }
+        let bucket = Self.bucketSize(for: maxPixelSize)
+        let key = "\(resource)@\(bucket)" as NSString
+        let coversDir = AppStoragePaths.coversDirectory
+
+        guard let result: DecodedCover = await Self.decodeLimiter.run({
+            guard !Task.isCancelled else { return nil }
+            guard let url = Self.resolveURL(for: resource, coversDirectory: coversDir) else {
+                return nil
+            }
+            return Self.downsample(url: url, maxPixelSize: bucket)
+        }) else {
             return nil
         }
-        let estimatedBytes = maxPixelSize * maxPixelSize * 4
-        cache.setObject(downsampled, forKey: key, cost: estimatedBytes)
-        return downsampled
+
+        let image = NSImage(
+            cgImage: result.cgImage,
+            size: NSSize(width: result.cgImage.width, height: result.cgImage.height)
+        )
+        cache.setObject(image, forKey: key, cost: result.byteCost)
+        return image
     }
 
     func clear() {
         cache.removeAllObjects()
         auraColorCache.removeAll()
+    }
+
+    private nonisolated static func resolveURL(
+        for resource: String,
+        coversDirectory: URL
+    ) -> URL? {
+        if resource.hasPrefix("local:") {
+            let filename = String(resource.dropFirst("local:".count))
+            let url = coversDirectory.appendingPathComponent(filename)
+            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
+        return DemoLibrary.coverURL(for: resource)
     }
 
     private static func dominantAccentColor(from image: NSImage) -> Color? {
@@ -141,7 +194,7 @@ final class CoverImageCache {
         return Color(nsColor: boosted)
     }
 
-    private static func downsample(url: URL, maxPixelSize: Int) -> NSImage? {
+    private nonisolated static func downsample(url: URL, maxPixelSize: Int) -> DecodedCover? {
         let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
             return nil
@@ -155,7 +208,54 @@ final class CoverImageCache {
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) else {
             return nil
         }
-        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        let byteCost = max(1, cgImage.bytesPerRow * cgImage.height)
+        return DecodedCover(cgImage: cgImage, byteCost: byteCost)
+    }
+}
+
+private struct DecodedCover: Sendable {
+    let cgImage: CGImage
+    let byteCost: Int
+}
+
+/// Limits concurrent off-main-thread ImageIO decodes and drops cancelled tasks before decoding.
+private actor DecodeConcurrencyLimiter {
+    private let maxConcurrent: Int
+    private var active = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(maxConcurrent: Int) {
+        self.maxConcurrent = maxConcurrent
+    }
+
+    func run<T: Sendable>(_ work: @escaping @Sendable () -> T?) async -> T? {
+        if Task.isCancelled { return nil }
+        await acquire()
+        defer { release() }
+        if Task.isCancelled { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return nil }
+            return work()
+        }.value
+    }
+
+    private func acquire() async {
+        if active < maxConcurrent {
+            active += 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    private func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            active = max(0, active - 1)
+        }
     }
 }
 
@@ -166,8 +266,8 @@ final class RemoteMediaImageCache {
 
     private let memoryCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 220
-        cache.totalCostLimit = 96 * 1024 * 1024
+        cache.countLimit = 80
+        cache.totalCostLimit = 36 * 1024 * 1024
         return cache
     }()
 
@@ -190,8 +290,9 @@ final class RemoteMediaImageCache {
 
         if FileManager.default.fileExists(atPath: diskURL.path),
            let decoded = await Self.downsampleAsync(url: diskURL, maxPixelSize: maxPixelSize) {
-            memoryCache.setObject(decoded, forKey: key, cost: maxPixelSize * maxPixelSize * 4)
-            return decoded
+            let image = NSImage(cgImage: decoded.cgImage, size: NSSize(width: decoded.cgImage.width, height: decoded.cgImage.height))
+            memoryCache.setObject(image, forKey: key, cost: decoded.byteCost)
+            return image
         }
 
         guard let (data, response) = try? await URLSession.shared.data(from: remoteURL),
@@ -207,8 +308,9 @@ final class RemoteMediaImageCache {
         guard let decoded = await Self.downsampleAsync(url: diskURL, maxPixelSize: maxPixelSize) else {
             return nil
         }
-        memoryCache.setObject(decoded, forKey: key, cost: maxPixelSize * maxPixelSize * 4)
-        return decoded
+        let image = NSImage(cgImage: decoded.cgImage, size: NSSize(width: decoded.cgImage.width, height: decoded.cgImage.height))
+        memoryCache.setObject(image, forKey: key, cost: decoded.byteCost)
+        return image
     }
 
     private static func diskURL(for urlString: String) -> URL {
@@ -224,7 +326,7 @@ final class RemoteMediaImageCache {
         return AppStoragePaths.mediaCacheDirectory.appendingPathComponent(name)
     }
 
-    private nonisolated static func downsampleAsync(url: URL, maxPixelSize: Int) async -> NSImage? {
+    private nonisolated static func downsampleAsync(url: URL, maxPixelSize: Int) async -> (cgImage: CGImage, byteCost: Int)? {
         await Task.detached(priority: .userInitiated) {
             let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
             guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
@@ -239,7 +341,8 @@ final class RemoteMediaImageCache {
             guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) else {
                 return nil
             }
-            return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+            let byteCost = max(1, cgImage.bytesPerRow * cgImage.height)
+            return (cgImage, byteCost)
         }.value
     }
 }

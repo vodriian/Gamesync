@@ -191,9 +191,25 @@ public enum LibraryQuery {
 
         return SmartKind.allCases.map { kind in
             switch kind {
-            case .device:
+            case .ownedOn:
+                let items = StorePlatform.allCases.compactMap { platform -> SmartGroupItem? in
+                    let rule = SmartRule.ownedOn(platform)
+                    let total = visibleOwned.reduce(into: 0) { if rule.matches($1) { $0 += 1 } }
+                    return total > 0 ? SmartGroupItem(rule: rule, count: total) : nil
+                }
+                return SmartGroup(kind: kind, items: items)
+
+            case .playingOn:
                 let items = definitions.devices.compactMap { device -> SmartGroupItem? in
-                    let rule = SmartRule.device(id: device.id, name: device.name)
+                    let rule = SmartRule.playingOn(id: device.id, name: device.name)
+                    let total = visibleOwned.reduce(into: 0) { if rule.matches($1) { $0 += 1 } }
+                    return total > 0 ? SmartGroupItem(rule: rule, count: total) : nil
+                }
+                return SmartGroup(kind: kind, items: items)
+
+            case .status:
+                let items = definitions.statuses.compactMap { status -> SmartGroupItem? in
+                    let rule = SmartRule.status(id: status.id, name: status.name)
                     let total = visibleOwned.reduce(into: 0) { if rule.matches($1) { $0 += 1 } }
                     return total > 0 ? SmartGroupItem(rule: rule, count: total) : nil
                 }

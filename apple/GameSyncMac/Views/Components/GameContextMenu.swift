@@ -49,7 +49,7 @@ struct GameContextMenuItems: View {
                     }
                     Divider()
                     ForEach(store.definitions.devices) { device in
-                        let selected = game.associatedDeviceIDs.contains(device.id)
+                        let selected = game.playingDeviceIDs.contains(device.id)
                         Button {
                             store.togglePlayingDevice(device.id, for: game.id)
                         } label: {

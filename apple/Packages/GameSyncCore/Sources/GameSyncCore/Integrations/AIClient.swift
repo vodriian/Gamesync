@@ -56,6 +56,17 @@ public struct AIConnectionConfig: Sendable {
     }
 }
 
+/// A model the provider reports for this API key, as returned by its `/models` endpoint.
+public struct AIModelOption: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let displayName: String
+
+    public init(id: String, displayName: String? = nil) {
+        self.id = id
+        self.displayName = displayName ?? id
+    }
+}
+
 public enum AIClientError: Error, LocalizedError, Sendable {
     case missingAPIKey(String)
     case invalidEndpoint
@@ -181,6 +192,74 @@ public struct AIClient: Sendable {
         self.session = session
     }
 
+    /// Lists models available to this key. OpenAI-compatible providers use
+    /// `GET /models`; Anthropic uses `GET /v1/models` with its own headers.
+    public func listModels(config: AIConnectionConfig) async throws -> [AIModelOption] {
+        if !config.provider.isLocal {
+            guard let key = config.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
+                throw AIClientError.missingAPIKey(config.provider.name)
+            }
+        }
+        let url = try config.resolvedBaseURL().appendingPathComponent("models")
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.httpMethod = "GET"
+        applyAuth(to: &request, config: config)
+
+        let (data, response) = try await session.data(for: request)
+        try validateHTTP(response: response, data: data)
+        return Self.parseModelList(data: data, providerID: config.provider.id)
+    }
+
+    /// Parses `{"data":[{"id":…}]}` (OpenAI, xAI, Ollama, Anthropic) and
+    /// `{"models":[{"name":"models/…"}]}` (Gemini native). Newest first when the
+    /// provider sends a timestamp; non-text models are dropped for OpenAI.
+    static func parseModelList(data: Data, providerID: String) -> [AIModelOption] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        let rows = (root["data"] as? [[String: Any]]) ?? (root["models"] as? [[String: Any]]) ?? []
+
+        var items: [(option: AIModelOption, created: Double)] = []
+        for row in rows {
+            let rawID = (row["id"] as? String) ?? (row["name"] as? String) ?? ""
+            let id = rawID.hasPrefix("models/") ? String(rawID.dropFirst("models/".count)) : rawID
+            guard !id.isEmpty, isTextModel(id: id, providerID: providerID) else { continue }
+            let name = (row["display_name"] as? String) ?? (row["displayName"] as? String)
+            let created = (row["created"] as? Double) ?? Self.epoch(row["created_at"] as? String)
+            items.append((AIModelOption(id: id, displayName: name), created))
+        }
+        let hasDates = items.contains { $0.created > 0 }
+        let sorted = hasDates
+            ? items.sorted { $0.created > $1.created }
+            : items.sorted { $0.option.id.localizedStandardCompare($1.option.id) == .orderedAscending }
+        var seen = Set<String>()
+        return sorted.map(\.option).filter { seen.insert($0.id).inserted }
+    }
+
+    /// OpenAI's list also holds embeddings, speech, image, and moderation models
+    /// that cannot answer a chat request.
+    private static func isTextModel(id: String, providerID: String) -> Bool {
+        guard providerID == "openai" else { return !id.lowercased().contains("embed") }
+        let lower = id.lowercased()
+        let blocked = ["embedding", "whisper", "tts", "dall-e", "image", "audio", "realtime",
+                       "transcribe", "moderation", "davinci", "babbage", "search", "computer-use", "sora"]
+        return !blocked.contains { lower.contains($0) }
+    }
+
+    private static func epoch(_ iso: String?) -> Double {
+        guard let iso else { return 0 }
+        return ISO8601DateFormatter().date(from: iso)?.timeIntervalSince1970 ?? 0
+    }
+
+    private func applyAuth(to request: inout URLRequest, config: AIConnectionConfig) {
+        guard let key = config.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return }
+        switch config.provider.wire {
+        case .openAI:
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        case .anthropic:
+            request.setValue(key, forHTTPHeaderField: "x-api-key")
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        }
+    }
+
     public func testConnection(config: AIConnectionConfig) async throws -> String {
         let reply = try await complete(
             config: config,
@@ -253,18 +332,20 @@ public struct AIClient: Sendable {
             var request = URLRequest(url: url, timeoutInterval: 45)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            if let key = config.apiKey, !key.isEmpty {
-                request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            }
+            applyAuth(to: &request, config: config)
 
-            let body: [String: Any] = [
+            var body: [String: Any] = [
                 "model": config.model,
-                "temperature": 0.2,
                 "messages": [
                     ["role": "system", "content": systemPrompt],
                     ["role": "user", "content": userPrompt]
                 ]
             ]
+            // Current OpenAI models accept only the default temperature and return
+            // HTTP 400 for any other value; other providers still get a low one.
+            if config.provider.id != "openai" {
+                body["temperature"] = 0.2
+            }
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
             let (data, response) = try await session.data(for: request)
@@ -280,10 +361,7 @@ public struct AIClient: Sendable {
             var request = URLRequest(url: url, timeoutInterval: 45)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-            if let key = config.apiKey, !key.isEmpty {
-                request.setValue(key, forHTTPHeaderField: "x-api-key")
-            }
+            applyAuth(to: &request, config: config)
 
             let body: [String: Any] = [
                 "model": config.model,
@@ -310,9 +388,28 @@ public struct AIClient: Sendable {
             throw AIClientError.invalidResponse
         }
         guard (200...299).contains(http.statusCode) else {
-            let preview = String(data: data.prefix(200), encoding: .utf8) ?? "Request rejected"
-            throw AIClientError.httpStatus(http.statusCode, preview)
+            throw AIClientError.httpStatus(http.statusCode, Self.errorMessage(from: data))
         }
+    }
+
+    /// Pulls the human message out of provider error bodies:
+    /// `{"error":{"message":…}}` (OpenAI, Anthropic, xAI), `[{"error":{…}}]` (Gemini),
+    /// `{"error":"…"}` (Ollama). Falls back to a short raw preview.
+    static func errorMessage(from data: Data) -> String {
+        let json = try? JSONSerialization.jsonObject(with: data)
+        let object = (json as? [String: Any]) ?? (json as? [[String: Any]])?.first
+        if let error = object?["error"] as? [String: Any], let message = error["message"] as? String, !message.isEmpty {
+            return message
+        }
+        if let message = object?["error"] as? String, !message.isEmpty {
+            return message
+        }
+        if let message = object?["message"] as? String, !message.isEmpty {
+            return message
+        }
+        let raw = String(data: data.prefix(300), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? "Request rejected" : raw
     }
 }
 

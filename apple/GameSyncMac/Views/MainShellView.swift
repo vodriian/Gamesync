@@ -54,6 +54,8 @@ struct MainShellView: View {
                                 x: -4,
                                 y: 10
                             )
+                            // Composite the drawer as one layer so the key-art backdrop always moves in lockstep during slide-in/out.
+                            .compositingGroup()
                             .padding(10)
                     }
                     .transition(

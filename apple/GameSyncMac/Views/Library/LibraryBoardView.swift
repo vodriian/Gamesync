@@ -6,6 +6,8 @@ struct LibraryBoardView: View {
     let store: AppStore
 
     var body: some View {
+        let gamesByStatus = Dictionary(grouping: games, by: \.personal.statusID)
+
         ScrollView(.horizontal) {
             HStack(alignment: .top, spacing: 14) {
                 ForEach(Array(store.definitions.statuses.enumerated()), id: \.element.id) { index, status in
@@ -14,7 +16,7 @@ struct LibraryBoardView: View {
                         columnIndex: index,
                         totalColumns: store.definitions.statuses.count,
                         statusColor: store.statusColor(for: status.id),
-                        games: games.filter { $0.personal.statusID == status.id },
+                        games: gamesByStatus[status.id] ?? [],
                         store: store
                     )
                 }
@@ -105,9 +107,7 @@ private struct BoardColumnView: View {
             ScrollView {
                 LazyVStack(spacing: 10) {
                     ForEach(games) { game in
-                        let devices = store.definitions.devices.filter {
-                            game.associatedDeviceIDs.contains($0.id)
-                        }
+                        let devices = store.devices(for: game)
                         BoardCardRow(game: game, devices: devices) {
                             store.openedGameID = game.id
                         }
